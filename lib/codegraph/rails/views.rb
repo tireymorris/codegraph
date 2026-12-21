@@ -9,7 +9,7 @@ module Codegraph
     class Views
       VIEW_OWNER = "ActionView::Base"
       CONTEXT_FILE = "(view_context)"
-      EXTENSIONS = %w[.html.erb .text.erb .js.erb .json.jbuilder .turbo_stream.erb .xml.builder .erb].freeze
+      EXTENSIONS = %w[.html.erb .text.erb .js.erb .json.erb .xml.erb .json.jbuilder .turbo_stream.erb .xml.builder .erb].freeze
       PACK_EXTENSIONS = %w[.js .ts .mjs .vue .jsx .tsx].freeze
 
       def initialize(root:)
@@ -17,6 +17,8 @@ module Codegraph
       end
 
       def files = Dir.chdir(@root) { Dir["app/views/**/*.erb"] }
+
+      def template_files = Dir.chdir(@root) { Dir["app/views/**/*.{erb,jbuilder,builder}"] }
 
       def to_ruby(source) = ActionView::Template::Handlers::ERB::Erubi.new(source, trim: true).src
 
@@ -37,13 +39,45 @@ module Codegraph
         path.sub(/\..*\z/, "")
       end
 
-      def template_for(logical)
-        EXTENSIONS.lazy.map { "app/views/#{logical}#{it}" }.find { File.exist?(File.join(@root, it)) }
+      def template_for(logical) = templates_for(logical).first
+
+      # Every format of a template; `*` in the name matches one path segment.
+      def templates_for(logical)
+        @templates ||= template_files.group_by { logical_path(it) }.transform_values { |paths| paths.sort_by { |path| EXTENSIONS.index { path.end_with?(it) } || EXTENSIONS.size } }
+        return @templates[logical] || [] unless logical.include?("*")
+        return [] unless logical.match?(%r{\A[^*]+/})
+
+        pattern = /\A#{Regexp.escape(logical).gsub('\*', '[^/]*')}\z/
+        @templates.select { |name, _| name.match?(pattern) }.values.flatten
       end
 
-      def partial_for(name, from_file)
-        dir, base = name.include?("/") ? [File.dirname(name), File.basename(name)] : [File.dirname(logical_path(from_file)), name]
-        template_for("#{dir}/_#{base}")
+      def partials_for(name, from_file, prefixes: [])
+        return templates_for("#{File.dirname(name)}/_#{File.basename(name)}") if name.include?("/")
+
+        own = [File.dirname(logical_path(from_file))] if from_file.start_with?("app/views/")
+        found = [*own, *prefixes].uniq.lazy.map { templates_for("#{it}/_#{name}") }.find(&:any?)
+        found || (name.include?("*") ? [] : partials_named(name))
+      end
+
+      def partials_named(name)
+        @partials ||= template_files.group_by { File.basename(logical_path(it)) }
+        @partials["_#{name}"] || []
+      end
+
+      def sprockets_for(name)
+        path = "app/assets/javascripts/#{name.delete_suffix('.js')}.js"
+        path if File.file?(File.join(@root, path))
+      end
+
+      # A string that names a pack, e.g. one held in a variable and passed to vite_javascript_tag later.
+      def pack_literal(name)
+        @pack_dirs ||= Dir.children(File.join(@root, "app/javascript")).to_set
+        return unless @pack_dirs.include?(name.split("/").first)
+
+        base = "app/javascript/#{name}"
+        ["", *PACK_EXTENSIONS].map { "#{base}#{it}" }.find { File.file?(File.join(@root, it)) }
+      rescue Errno::ENOENT
+        nil
       end
 
       def pack_for(name)

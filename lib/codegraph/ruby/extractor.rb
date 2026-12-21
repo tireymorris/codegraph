@@ -19,6 +19,7 @@ module Codegraph
       FACTORY_METHODS = %i[create build build_stubbed create_list build_list build_stubbed_list].freeze
       SEND_METHODS = %i[send public_send __send__ try try!].freeze
       DYNAMIC_SEND = "<dynamic send>"
+      PATH_LITERAL = %r{\A[\w-]+(?:/[\w.-]+)+\z}
       VISIBILITY = %i[private public protected private_class_method public_class_method module_function].freeze
       SPEC_GROUPS = %i[describe context feature shared_examples shared_context shared_examples_for].freeze
       SPEC_LETS = %i[let let! subject subject!].freeze
@@ -52,7 +53,7 @@ module Codegraph
         forwarding_super_node: :visit_super,
         block_node: :visit_block_node,
         lambda_node: :visit_lambda,
-        string_node: :visit_string
+        string_node: :visit_string, interpolated_string_node: :visit_interpolated_string, assoc_node: :visit_assoc
       }.freeze
       KEY_LITERAL = /\A[a-z_][\w-]*(\.[\w-]+)+\z/
 
@@ -95,7 +96,10 @@ module Codegraph
       # Dotted literals may be translation keys passed around as data; the linker keeps only defined keys.
       def visit_string(node, ctx)
         value = node.unescaped
-        return unless value.valid_encoding? && value.match?(KEY_LITERAL) && !ctx.view
+        return unless value.valid_encoding?
+
+        @facts[:strings] << { kind: :path_literal, value:, scope: ctx.scope, method: ctx.method_index, line: node.location.start_line, singleton: ctx.singleton } if value.match?(PATH_LITERAL)
+        return unless value.match?(KEY_LITERAL) && !ctx.view
 
         @facts[:strings] << { kind: :key_literal, value:, scope: ctx.scope, method: ctx.method_index, line: node.location.start_line, singleton: ctx.singleton }
       end
@@ -207,6 +211,7 @@ module Codegraph
             scope: ctx.scope, singleton: ctx.singleton, name: name.to_s, args: args.map { literal(it, ctx) },
             line: node.location.start_line, end_line: node.location.end_line, block: !node.block.nil?, sclass: ctx.sclass
           }
+          record_string(:layout, args.first.unescaped, node, ctx) if name == :layout && args.first.is_a?(Prism::StringNode)
           record_raw_call(name.to_s, [:self], node, ctx)
           args.each { visit(it, ctx) }
           visit_call_block(node, ctx.with(method_index: nil))
@@ -501,13 +506,14 @@ module Codegraph
       def record_strings(node, args, ctx)
         first = args.first
         if first.is_a?(Prism::KeywordHashNode) && %i[render render_to_string].include?(node.name)
-          options = literal(first, ctx)
-          value = options[:partial] || options[:template] || options[:action]
-          return unless value.is_a?(String) || value.is_a?(Symbol)
-
-          kind = options[:partial] ? :render_partial : :render
-          return @facts[:strings] << { kind:, value: value.to_s, scope: ctx.scope, method: ctx.method_index, line: node.location.start_line, singleton: ctx.singleton }
+          %w[partial action].each do |option|
+            pair = first.elements.grep(Prism::AssocNode).find { it.key.is_a?(Prism::SymbolNode) && it.key.unescaped == option }
+            i18n_patterns(pair.value, ctx).each { record_string(option == "partial" ? :render_partial : :render, it, node, ctx) } if pair
+          end
+          return
         end
+        return i18n_patterns(first, ctx).each { record_string(:render, it, node, ctx) } if %i[render render_to_string].include?(node.name) && node.receiver.nil? && (first.is_a?(Prism::InterpolatedStringNode) || first.is_a?(Prism::IfNode))
+
         @facts[:strings] << { kind: :i18n_candidate, fn: node.name.to_s, value: first.unescaped, scope: ctx.scope, method: ctx.method_index, line: node.location.start_line, singleton: ctx.singleton } if node.receiver.nil? && (first.is_a?(Prism::StringNode) || first.is_a?(Prism::SymbolNode)) && first.unescaped.match?(/\A[a-z_]\w*(\.\w+)*\z/) && %i[t translate].exclude?(node.name)
         return record_i18n(node, args, ctx) if %i[t translate].include?(node.name) && [nil, "I18n"].include?(node.receiver && const_path(node.receiver))
         return unless first.is_a?(Prism::StringNode) || first.is_a?(Prism::SymbolNode)
@@ -525,12 +531,38 @@ module Codegraph
             nil
           elsif node.name.to_s.start_with?("vite_") && node.receiver.nil?
             :vite
+          elsif node.name == :javascript_include_tag && node.receiver.nil?
+            :sprockets
           end
         return unless kind
 
         @facts[:strings] << {
           kind:, value:, scope: ctx.scope, method: ctx.method_index, line: node.location.start_line, singleton: ctx.singleton
         }
+      end
+
+      # `"Rules::#{name}"` or `"#{PREFIX}#{name}"`: a class name completed at runtime. The linker keeps only
+      # patterns that start inside a known namespace.
+      def visit_interpolated_string(node, ctx)
+        first, *rest = node.parts
+        read = first.statements&.body&.first if first.is_a?(Prism::EmbeddedStatementsNode)
+        const = read && const_path(read)
+        head = first.unescaped if first.is_a?(Prism::StringNode)
+        if rest.any? && (const || head&.match?(/\A(?:::)?[A-Z]\w*::/))
+          tail = rest.map { it.is_a?(Prism::StringNode) ? it.unescaped : "*" }.join
+          record_string(:class_pattern, "#{head}#{tail}", node, ctx, const: const && { path: const, scope: ctx.scope })
+        end
+        visit_children(node, ctx)
+      end
+
+      # `template:`/`layout:` options reach `render` through wrappers and option hashes, so any pair naming a real template counts.
+      def visit_assoc(node, ctx)
+        i18n_patterns(node.value, ctx).each { record_string(node.key.unescaped.to_sym, it, node, ctx) } if node.key.is_a?(Prism::SymbolNode) && %w[template layout].include?(node.key.unescaped)
+        visit_children(node, ctx)
+      end
+
+      def record_string(kind, value, node, ctx, **)
+        @facts[:strings] << { kind:, value:, scope: ctx.scope, method: ctx.method_index, line: node.location.start_line, singleton: ctx.singleton, ** }
       end
 
       # Inside a factory, a bare attribute naming another factory is an implicit association, and
@@ -714,6 +746,8 @@ module Codegraph
         when Prism::ConstantReadNode, Prism::ConstantPathNode then { const: const_ref(node, ctx) }
         when Prism::LambdaNode then :__lambda__
         when Prism::CallNode
+          return node.receiver.unescaped if node.name == :freeze && node.receiver.is_a?(Prism::StringNode)
+
           node.receiver.nil? && node.arguments.nil? ? { call: node.name.to_s } : :__expr__
         else :__expr__
         end

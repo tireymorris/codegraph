@@ -58,4 +58,62 @@ RSpec.describe Codegraph::Query do
     expect(unused).to include("i18n:orders.stale")
     expect(unused).not_to include("i18n:orders.title", "i18n:states.open")
   end
+
+  it "doesn't report namespaces, but does report an unused module with members of its own" do
+    graph.add_node("rb:Billing", kind: :module, name: "Billing", lang: :ruby, file: "app/billing/charge.rb", line: 1)
+    graph.add_node("rb:Billing::Charge", kind: :class, name: "Billing::Charge", lang: :ruby, file: "app/billing/charge.rb", line: 2)
+    graph.add_edge("rb:Billing", "rb:Billing::Charge", :contains)
+    graph.add_node("rb:Stale", kind: :module, name: "Stale", lang: :ruby, file: "app/stale.rb", line: 1)
+
+    result = query.unused(kind: "module")
+
+    expect(result).to include("rb:Stale")
+    expect(result).not_to include("rb:Billing")
+  end
+
+  it "doesn't count a component's own export as a use" do
+    %w[used stale].each do |name|
+      file = "app/javascript/#{name}.vue"
+      graph.add_node("js:#{file}", kind: :js_module, name:, lang: :js, file:, line: 1)
+      graph.add_node("vue:#{file}", kind: :vue_component, name:, lang: :vue, file:, line: 1)
+      graph.add_edge("js:#{file}", "vue:#{file}", :exports)
+    end
+    graph.add_edge("js:app/javascript/page.vue", "js:app/javascript/used.vue", :imports)
+
+    result = query.unused(kind: "vue_component")
+
+    expect(result).to include("vue:app/javascript/stale.vue")
+    expect(result).not_to include("vue:app/javascript/used.vue")
+  end
+
+  it "refuses kinds that have no usage edges" do
+    expect { query.unused(kind: "file") }.to raise_error(ArgumentError, /file/)
+  end
+
+  it "treats framework-invoked members and framework-discovered classes as entry points" do
+    graph.add_node("rb:UserDashboard", kind: :class, name: "UserDashboard", lang: :ruby, file: "app/d.rb", line: 1, ancestors: ["Administrate::BaseDashboard"])
+    graph.add_node("rb:UserDashboard::ATTRIBUTE_TYPES", kind: :constant, name: "UserDashboard::ATTRIBUTE_TYPES", lang: :ruby, file: "app/d.rb", line: 2)
+    graph.add_node("rb:UserDashboard::STALE", kind: :constant, name: "UserDashboard::STALE", lang: :ruby, file: "app/d.rb", line: 3)
+    graph.add_node("rb:Billing.table_name_prefix", kind: :method, name: "table_name_prefix", lang: :ruby, file: "app/b.rb", line: 2, owner: "Billing")
+    graph.add_node("js:a.vue#beforeRouteLeave", kind: :js_function, name: "beforeRouteLeave", lang: :js, file: "a.vue", line: 2)
+
+    result = query.unused(kind: %w[class constant method js_function])
+
+    expect(result).to include("UserDashboard::STALE")
+    expect(result).not_to include("ATTRIBUTE_TYPES", "table_name_prefix", "beforeRouteLeave", "rb:UserDashboard ")
+  end
+
+  it "keeps entries of an object that is itself used, since computed access can reach them" do
+    %w[USED STALE].each do |name|
+      graph.add_node("js:a.js##{name}", kind: :js_variable, name:, lang: :js, file: "a.js", line: 1)
+      graph.add_node("js:a.js##{name}.US", kind: :js_variable, name: "US", lang: :js, file: "a.js", line: 2)
+      graph.add_edge("js:a.js##{name}", "js:a.js##{name}.US", :contains)
+    end
+    graph.add_edge("js:a.js#lookup", "js:a.js#USED", :references)
+
+    result = query.unused(kind: "js_variable")
+
+    expect(result).to include("js:a.js#STALE.US")
+    expect(result).not_to include("js:a.js#USED")
+  end
 end

@@ -194,4 +194,76 @@ RSpec.describe Codegraph::Ruby::Linker do
     expect(unused).to include("rb:User#stale_helper")
     expect(unused).not_to include("rb:Order#owner_name")
   end
+
+  describe "liveness through Rails conventions" do
+    let(:sources) do
+      super().merge(
+        "app/models/shape.rb" => "class Shape\n  def self.all = descendants\nend\n",
+        "app/models/circle.rb" => "class Circle < Shape\nend\n",
+        "app/models/rule.rb" => "class Rule\n  PREFIX = 'Rules::'.freeze\n  def klass = \"\#{PREFIX}\#{name}\".constantize\nend\n",
+        "app/models/rules/late.rb" => "module Rules\n  class Late\n    class Error < StandardError\n    end\n  end\nend\n",
+        "app/models/orphan.rb" => "class Orphan\nend\n",
+        "app/controllers/orders_controller.rb" => <<~RUBY,
+          class OrdersController < ApplicationController
+            layout "plain"
+            def show
+              @order = Order.find(params[:id])
+              @pack = "packs/orders/index_vue"
+              render partial: "row"
+            end
+          end
+        RUBY
+        "app/javascript/packs/orders/index_vue.js" => "",
+        "app/assets/javascripts/application.js" => "",
+        "app/views/layouts/plain.html.erb" => "<%= javascript_include_tag 'application' %><%= yield %>",
+        "app/views/layouts/stale.html.erb" => "<%= yield %>",
+        "app/views/orders/_row.html.erb" => "<%= render 'badge' %><%= render(admin? ? 'orders/on' : 'orders/off') %><% part = 'orders/held' %><%= render partial: part %>",
+        "app/views/orders/_on.html.erb" => "",
+        "app/views/orders/_off.html.erb" => "",
+        "app/views/orders/_held.html.erb" => "",
+        "app/views/orders/_stale.html.erb" => "",
+        "app/views/orders/index.html.erb" => "",
+        "app/views/orders/show.js.erb" => "",
+        "app/views/application/_badge.html.erb" => "badge"
+      )
+    end
+
+    let(:routes) { "Rails.application.routes.draw do\n  resources :orders, only: %i[index show]\nend\n" }
+    let(:query) { Codegraph::Query.new(graph) }
+
+    it "links a route to its controller, so routed controllers aren't unused" do
+      expect(query.unused(kind: "class")).not_to include("OrdersController")
+    end
+
+    it "keeps classes reached by descendants or a constantized prefix" do
+      unused = query.unused(kind: "class")
+
+      expect(unused).to include("rb:Orphan", "rb:Rules::Late::Error")
+      expect(unused).not_to match(/rb:(Circle|Rules::Late) /)
+    end
+
+    it "resolves controller partials, and falls back to application/ for shared ones" do
+      expect(edge?("rb:OrdersController#show", "view:app/views/orders/_row.html.erb", :renders)).to be(true)
+      expect(edge?("view:app/views/orders/_row.html.erb", "view:app/views/application/_badge.html.erb", :renders)).to be(true)
+    end
+
+    it "links templates rendered through a ternary, a variable, a bare route, or in a second format" do
+      unused = query.unused(kind: "view")
+
+      expect(unused).to include("orders/_stale")
+      expect(unused).not_to include("orders/_on", "orders/_off", "orders/_held", "orders/index", "orders/show")
+    end
+
+    it "links declared layouts" do
+      unused = query.unused(kind: "view")
+
+      expect(unused).to include("layouts/stale")
+      expect(unused).not_to include("layouts/plain")
+    end
+
+    it "mounts sprockets tags and packs named by a string literal" do
+      expect(edge?("view:app/views/layouts/plain.html.erb", "js:app/assets/javascripts/application.js", :mounts)).to be(true)
+      expect(edge?("rb:OrdersController#show", "js:app/javascript/packs/orders/index_vue.js", :mounts)).to be(true)
+    end
+  end
 end

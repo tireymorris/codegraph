@@ -188,6 +188,7 @@ module Codegraph
           next unless route[:controller] && route[:action]
 
           controller = "#{route[:controller].camelize}Controller"
+          @graph.add_edge(id, "rb:#{controller}", :references, file: route[:file], line: route[:line], via: "route") if @program.decls.key?(controller)
           method = @program.lookup(controller, route[:action], singleton: false)
           target = method ? @program.method_id(method[:owner], method[:side], method[:name]) : "rb:#{controller}##{route[:action]}"
           ensure_external(target, route[:action]) unless method
@@ -237,6 +238,28 @@ module Codegraph
         node[:props][:dynamic_send] = [node[:props][:dynamic_send], call[:via] == "public_send" ? :public : :any].compact.min_by { it == :any ? 0 : 1 } if node
       end
 
+      # Only app classes: `ActiveRecord::Base.descendants` would otherwise vouch for every model.
+      def mark_enumerated(type)
+        node = type&.first == :singleton && @graph.node("rb:#{type[1]}")
+        node[:props][:enumerated] = true if node && node[:locations].any? { it[:file].start_with?("app/") }
+      end
+
+      def emit_class_pattern(file, string)
+        return if in_spec?(file, string[:scope])
+
+        pattern = string[:value]
+        if string[:const]
+          qname, = @program.resolve_const(string[:const][:path], file, string[:const][:scope])
+          prefix = @program.consts.dig(qname, :literal)
+          return unless prefix.is_a?(String)
+
+          pattern = "#{prefix}#{pattern}"
+        end
+        namespace = pattern.delete_prefix("::")[/\A((?:[A-Z]\w*::)+)[\w*:]+\z/, 1]&.delete_suffix("::")
+        node = namespace && @graph.node("rb:#{namespace}")
+        node[:props][:class_patterns] = [*node[:props][:class_patterns], pattern.delete_prefix("::")].uniq if node
+      end
+
       def emit_call(file, facts, call)
         from = caller_id(file, call[:scope], call[:method], line: call[:line])
         ctx = context_for(file, facts, call)
@@ -247,6 +270,8 @@ module Codegraph
 
         type, confidence = @types.resolve(call[:receiver], ctx)
         return mark_dynamic_send(type, call) if name == Extractor::DYNAMIC_SEND
+
+        mark_enumerated(type) if %w[descendants subclasses].include?(name) && !in_spec?(file, call[:scope])
 
         emit_columns(from, type, call, file) if call[:columns]
         emit_policy(from, call, ctx, file) if call[:policy]
@@ -414,7 +439,9 @@ module Codegraph
         when :factory
           name = factory_names[string[:value].to_s]
           @graph.add_edge(from, "factory:#{name}", :uses_factory, file:, line: string[:line]) if name
-        when :render, :render_partial, :vite
+        when :class_pattern
+          emit_class_pattern(file, string)
+        when :render, :render_partial, :vite, :sprockets, :layout, :template, :path_literal
           @pending_strings << string.merge(file:, from:)
         end
       end
@@ -432,54 +459,88 @@ module Codegraph
         return unless @views
 
         @view_contexts.each_key { |file| @graph.add_node(view_id(file), kind: :view, name: @views.logical_path(file), lang: :erb, file:, line: 1) }
+        emit_route_templates
         @program.decls.each_key do |qname|
           next unless qname.end_with?("Controller", "Mailer") && @program.class?(qname)
 
           base = qname.delete_suffix("Controller").underscore
           base = qname.underscore if qname.end_with?("Mailer")
+          emit_conventional_layout(qname, base)
           @program.methods.dig(qname, :instance)&.each_value do |method|
             next if method[:visibility] != :public || method[:generated_by]
 
-            template = @views.template_for("#{base}/#{method[:name]}")
-            next unless template
+            @views.templates_for("#{base}/#{method[:name]}").each do |template|
+              @graph.add_node(view_id(template), kind: :view, name: @views.logical_path(template), lang: :erb, file: template, line: 1)
+              @graph.add_edge(@program.method_id(qname, :instance, method[:name]), view_id(template), :renders, file: method[:file], line: method[:line], implicit: true)
+            end
+          end
+        end
+      end
 
-            @graph.add_node(view_id(template), kind: :view, name: @views.logical_path(template), lang: :erb, file: template, line: 1)
-            @graph.add_edge(@program.method_id(qname, :instance, method[:name]), view_id(template), :renders, file: method[:file], line: method[:line], implicit: true)
+      # Rails picks layouts/<controller> without being told to; ApplicationController's is layouts/application.
+      def emit_conventional_layout(qname, base)
+        layout = @views.template_for("layouts/#{base}")
+        return unless layout
+
+        decl = @program.decls[qname].scopes.first
+        @graph.add_edge("rb:#{qname}", view_id(layout), :renders, file: decl.file, line: decl.fact[:line], implicit: true)
+      end
+
+      # Partials are looked up in the rendering controller's view directory, then in each superclass's. A shared
+      # partial can be rendered by any controller, so a name found in neither is matched against every directory.
+      def partial_targets(string)
+        file = string[:file]
+        controller = @view_contexts.dig(file, :controller)
+        controller ||= @program.owner_of(file, string[:scope]) unless @view_contexts.key?(file)
+        prefixes = controller ? @program.ancestors(controller).select { it.end_with?("Controller", "Mailer") }.map { it.delete_suffix("Controller").underscore } : []
+        @views.partials_for(string[:value], file, prefixes: [*prefixes, "application"]).map { view_id(it) }
+      end
+
+      # Actions with a template but no method, which Rails renders straight from the route.
+      def emit_route_templates
+        @routes.each do |route|
+          next unless route[:controller] && route[:action]
+
+          @views.templates_for("#{route[:controller]}/#{route[:action]}").each do |template|
+            @graph.add_edge("route:#{route[:verb]} #{route[:path]}", view_id(template), :renders, file: route[:file], line: route[:line], implicit: true)
           end
         end
       end
 
       def emit_pending_strings
         @pending_strings.each do |string|
-          target =
-            case string[:kind]
-            when :vite
-              pack = @views&.pack_for(string[:value])
-              pack && "js:#{pack}"
-            when :render_partial
-              @views&.partial_for(string[:value], string[:file])&.then { view_id(it) }
-            when :render
-              render_target(string)
-            end
-          next unless target
+          pending_targets(string).each do |target|
+            type = target.start_with?("js:") ? :mounts : :renders
+            next if @graph.out_edges(string[:from], type:).any? { it[:to] == target && it[:line] == string[:line] }
 
-          type = string[:kind] == :vite ? :mounts : :renders
-          @graph.add_node(target, kind: :view, name: @views.logical_path(target.delete_prefix("view:")), lang: :erb, file: target.delete_prefix("view:"), line: 1) if target.start_with?("view:") && !@graph.node?(target)
-          @graph.add_edge(string[:from], target, type, file: string[:file], line: string[:line])
+            path = target.delete_prefix("view:")
+            @graph.add_node(target, kind: :view, name: @views.logical_path(path), lang: :erb, file: path, line: 1) if type == :renders && !@graph.node?(target)
+            @graph.add_edge(string[:from], target, type, file: string[:file], line: string[:line])
+          end
         end
       end
 
-      def render_target(string)
-        return unless @views
+      def pending_targets(string)
+        return [] unless @views
 
         value = string[:value]
-        if @view_contexts.key?(string[:file])
-          @views.partial_for(value, string[:file])&.then { view_id(it) }
-        else
-          owner = @program.owner_of(string[:file], string[:scope])
-          logical = value.include?("/") ? value : "#{owner.delete_suffix('Controller').underscore}/#{value}"
-          @views.template_for(logical)&.then { view_id(it) }
+        in_view = @view_contexts.key?(string[:file])
+        case string[:kind]
+        when :vite then [@views.pack_for(value)&.then { "js:#{it}" }].compact
+        when :path_literal then [@views.pack_literal(value)&.then { "js:#{it}" }, *partial_targets(string), *@views.templates_for(value).map { view_id(it) }].compact
+        when :sprockets then [@views.sprockets_for(value)&.then { "js:#{it}" }].compact
+        when :template then value.include?("/") ? @views.templates_for(value).map { view_id(it) } : []
+        when :layout then in_view ? partial_targets(string) : @views.templates_for("layouts/#{value.delete_prefix('layouts/')}").map { view_id(it) }
+        when :render_partial then partial_targets(string)
+        else in_view ? partial_targets(string) : action_templates(string)
         end
+      end
+
+      def action_templates(string)
+        value = string[:value]
+        owner = @program.owner_of(string[:file], string[:scope])
+        logical = value.include?("/") ? [value] : @program.ancestors(owner).select { it.end_with?("Controller", "Mailer") }.map { "#{it.delete_suffix('Controller').underscore}/#{value}" } + ["application/#{value}"]
+        logical.lazy.map { |name| @views.templates_for(name).map { view_id(it) } }.find(&:any?) || []
       end
 
       def bind(type, name)

@@ -2,6 +2,7 @@
 
 require "active_support/core_ext/enumerable"
 require "active_support/core_ext/object/blank"
+require "pathname"
 module Codegraph
   module JS
     # Turns per-file facts from extract.mjs into graph nodes and cross-file edges.
@@ -10,6 +11,7 @@ module Codegraph
       HTTP_VERBS = %w[get post put patch delete _delete].freeze
 
       LANG = "js"
+      SPROCKETS_ROOT = "app/assets/javascripts/"
       RESOLVE_EXTENSIONS = %w[.js .mjs .ts .vue .json].freeze
       DECL_KINDS = {
         "function" => "js_function", "method" => "js_function", "computed" => "js_function",
@@ -180,6 +182,7 @@ module Codegraph
       def link_file(facts)
         file = facts[:file]
         link_imports(facts)
+        link_sprockets(file)
         link_exports(facts)
         facts[:refs].each { link_ref(file, it) }
         link_component(facts) if facts[:component]
@@ -201,6 +204,30 @@ module Codegraph
           @graph.add_edge(module_id(file), target, "imports", file:, line: imp[:line],
                                                               names: imp[:specifiers].map { it[:imported] }, dynamic: imp[:dynamic],
                                                               type_only: imp[:type_only] || nil)
+        end
+      end
+
+      # Sprockets manifests: `//= require menu`, `//= require_tree ./widgets`.
+      def link_sprockets(file)
+        return unless file.start_with?(SPROCKETS_ROOT)
+
+        File.foreach(File.join(@root, file)).with_index(1) do |text, line|
+          directive, argument = text.match(/\A\s*(?:\/\/|\*|#)=\s*(require|require_tree|require_directory)\s+["']?([^\s"']+)/)&.captures
+          next unless directive
+
+          sprockets_files(file, directive, argument).each do |required|
+            @graph.add_edge(module_id(file), module_id(required), "imports", file:, line:, names: [], via: directive) if required != file
+          end
+        end
+      end
+
+      def sprockets_files(file, directive, argument)
+        base = argument.start_with?(".") ? File.dirname(file) : SPROCKETS_ROOT
+        path = Pathname(base).join(argument).cleanpath.to_s
+        case directive
+        when "require" then [path, "#{path}.js"].select { @facts.key?(it) }.first(1)
+        when "require_tree" then @facts.keys.select { it.start_with?("#{path}/") }
+        else @facts.keys.select { File.dirname(it) == path }
         end
       end
 

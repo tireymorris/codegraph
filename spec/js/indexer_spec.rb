@@ -91,4 +91,44 @@ RSpec.describe Codegraph::JS::Indexer do
   it "records fetched URL patterns with params" do
     expect(graph.node?("url:POST /orders/:param/archive")).to be(true)
   end
+
+  describe "props and sprockets" do
+    let(:sources) do
+      {
+        "app/javascript/setup.vue" => <<~VUE,
+          <template><p>{{ title }}</p></template>
+          <script setup>
+          const props = defineProps({ title: String, token: String, stale: String });
+          const url = () => `/x/${props.token}`;
+          </script>
+        VUE
+        "app/javascript/destructured.vue" => "<template><p>{{ title }}</p></template>\n<script setup>\nconst { title } = defineProps({ title: String });\n</script>\n",
+        "app/javascript/kebab.vue" => "<template><p>{{ agentToken }}</p></template>\n<script>\nexport default { props: ['agent-token', 'stale-token'] };\n</script>\n",
+        "app/assets/javascripts/application.js" => "//= require jquery\n//= require_tree ./widgets\n//= require menu\n",
+        "app/assets/javascripts/widgets/modal.js" => "function modal() {}\n",
+        "app/assets/javascripts/menu.js" => "function menu() {}\n",
+        "app/assets/javascripts/stale.js" => "function stale() {}\n"
+      }
+    end
+
+    def used?(id) = graph.in_edges("js:app/javascript/#{id}", type: %i[references calls]).any?
+
+    it "links script-setup prop reads from the script and the template" do
+      expect(used?("setup.vue#title")).to be(true)
+      expect(used?("setup.vue#token")).to be(true)
+      expect(used?("setup.vue#stale")).to be(false)
+      expect(used?("destructured.vue#title")).to be(true)
+    end
+
+    it "links camelCase reads to kebab-case props" do
+      expect(used?("kebab.vue#agent-token")).to be(true)
+      expect(used?("kebab.vue#stale-token")).to be(false)
+    end
+
+    it "follows sprockets require directives" do
+      required = edges("js:app/assets/javascripts/application.js", :imports).pluck(:to)
+
+      expect(required).to contain_exactly("js:app/assets/javascripts/widgets/modal.js", "js:app/assets/javascripts/menu.js")
+    end
+  end
 end

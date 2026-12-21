@@ -17,7 +17,25 @@ module Codegraph
     VUE_HOOKS = %w[
       data setup render mounted created beforeCreate beforeMount beforeUpdate updated beforeDestroy destroyed
       beforeUnmount unmounted activated deactivated errorCaptured serverPrefetch
+      beforeRouteEnter beforeRouteUpdate beforeRouteLeave
     ].freeze
+    # Nothing points at these by construction, so "no incoming usage" says nothing about them.
+    UNTRACKED_KINDS = %i[file spec].freeze
+    # Methods Rails and Devise call by name on app classes.
+    FRAMEWORK_METHODS = %w[
+      table_name_prefix to_param to_partial_path to_key cache_key user_for_paper_trail default_url_options
+      after_sign_in_path_for after_sign_out_path_for after_sign_up_path_for after_inactive_sign_up_path_for
+    ].freeze
+    # Classes the framework finds by naming convention or directory scan, never by constant reference.
+    DISCOVERED_ANCESTORS = %w[
+      ActionMailer::Preview ActionCable::Connection::Base ActionCable::Channel::Base Administrate::BaseDashboard
+      Rails::Generators::Base Rails::Generators::NamedBase
+    ].freeze
+    # Overrides of templates that gems render.
+    GEM_VIEW_DIRS = %w[devise/ doorkeeper/ kaminari/ exception_notifier/ fields/ admin/application/].freeze
+    FRAMEWORK_MEMBERS = {
+      "Administrate::BaseDashboard" => %w[ATTRIBUTE_TYPES COLLECTION_ATTRIBUTES SHOW_PAGE_ATTRIBUTES FORM_ATTRIBUTES COLLECTION_FILTERS display_resource]
+    }.freeze
 
     class NotFound < StandardError; end
 
@@ -204,6 +222,9 @@ module Codegraph
       kinds = Array(kind).map(&:to_sym)
       return dangling_routes(path_prefix, limit) if kinds == [:route]
 
+      untracked = kinds & UNTRACKED_KINDS
+      raise ArgumentError, "Usage isn't tracked for kind #{untracked.join(', ')}; try class, module, js_module or view." if untracked.any?
+
       candidates = @graph.nodes.values.select do |node|
         kinds.include?(node[:kind]) && !node[:props][:generated_by] && in_prefix?(node, path_prefix) && !entry_point?(node)
       end
@@ -306,6 +327,9 @@ module Codegraph
     def incoming_usages(node)
       edges = @graph.in_edges(node[:id]).select { USAGE_EDGES.include?(it[:type]) && it[:from] != node[:id] }
       edges += @graph.in_edges(node[:id].sub(/\Avue:/, "js:"), type: :imports) if node[:kind] == :vue_component
+      # A component's module exporting it isn't a use; importing that module is.
+      edges.reject! { it[:type] == :exports && it[:from] == node[:id].sub(/\Avue:/, "js:") } if node[:kind] == :vue_component
+      edges += container_usages(node) if node[:kind] == :js_variable
       if node[:kind] == :method && node[:props][:owner]
         owner_chain = ancestors("rb:#{node[:props][:owner]}").map { it.delete_prefix("rb:") }
         @graph.out_edges(node[:id], type: :overrides).each do |edge|
@@ -319,6 +343,13 @@ module Codegraph
         end
       end
       edges
+    end
+
+    # `RULES[country]` references RULES, not the entry it picks.
+    def container_usages(node)
+      @graph.in_edges(node[:id], type: :contains).filter_map { @graph.node(it[:from]) }
+        .select { it[:kind] == :js_variable && it[:id] != node[:id] }
+        .flat_map { incoming_usages(it) }
     end
 
     def name_only_sites(node)
@@ -349,13 +380,48 @@ module Codegraph
       name = node[:name].to_s
       return true if node[:kind] == :method && props[:visibility] == :public && props[:owner].to_s.end_with?("Controller", "Mailer", "Job", "Worker", "Tool", "Serializer", "Channel", "Preview")
       return true if %w[initialize perform call method_missing respond_to_missing? to_s as_json inspect].include?(name)
+      return true if node[:lang] == :ruby && framework_entry_point?(node)
+      return true if node[:lang] != :ruby && node[:locations].any? && node[:locations].all? { it[:file].to_s.match?(/\.stories\.\w+\z/) }
+      return true if node[:kind] == :js_variable && vuex_section?(node)
       return true if node[:lang] != :ruby && node[:id].include?(".props.")
       return true if node[:lang] != :ruby && %w[constructor toJSON toString].include?(name)
       return true if node[:lang] != :ruby && (VUE_HOOKS.include?(name) || name.start_with?("watch:") || props[:section] == "watch")
+      return true if node[:kind] == :view && node[:name].to_s.start_with?(*GEM_VIEW_DIRS)
       return i18n_entry_point?(node) if node[:kind] == :i18n_key
       return true if node[:kind] != :factory && node[:locations].all? { it[:file].to_s.start_with?("spec/", "db/", "config/") }
 
       @graph.out_edges(node[:id], type: :overrides).any?
+    end
+
+    def framework_entry_point?(node)
+      case node[:kind]
+      when :method then FRAMEWORK_METHODS.include?(node[:name]) || framework_member?(node[:props][:owner], node[:name])
+      when :constant then framework_member?(*node[:name].to_s.rpartition("::").values_at(0, 2))
+      when :class then ancestor_names(node).intersect?(DISCOVERED_ANCESTORS) || enumerated?(node) || constantized?(node)
+      when :module then @graph.out_edges(node[:id], type: :contains).any? { %i[class module].include?(@graph.node(it[:to])&.dig(:kind)) }
+      end
+    end
+
+    def framework_member?(owner, name)
+      klass = @graph.node("rb:#{owner}")
+      klass && FRAMEWORK_MEMBERS.any? { |ancestor, members| members.include?(name) && ancestor_names(klass).include?(ancestor) }
+    end
+
+    # `Base.descendants` reaches every subclass.
+    def enumerated?(node) = ancestor_names(node).any? { @graph.node("rb:#{it}")&.dig(:props, :enumerated) }
+
+    # `"Rules::#{name}".constantize` reaches the classes directly under Rules.
+    def constantized?(node)
+      @class_patterns ||= @graph.nodes.each_value.flat_map { Array(it[:props][:class_patterns]) }.uniq.map { /\A#{Regexp.escape(it).gsub('\*', '\w+')}\z/ }
+      @class_patterns.any? { node[:name].to_s.match?(it) }
+    end
+
+    def ancestor_names(node) = Array(node[:props][:ancestors]).map(&:to_s)
+
+    # The `getters: { ... }` object itself; its entries are reported as vuex_* nodes.
+    def vuex_section?(node)
+      %w[state getters mutations actions].include?(node[:name].to_s) &&
+        @graph.in_edges(node[:id], type: :contains).any? { |edge| @graph.in_edges(edge[:from], type: :implemented_by).any? }
     end
 
     def i18n_entry_point?(node)

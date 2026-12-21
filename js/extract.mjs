@@ -430,6 +430,8 @@ class ScriptExtractor {
     this.declKeys = new Set();
     this.vuexModuleKeys = [];
     this.emitVars = new Set();
+    this.propsVar = null;
+    this.propDecls = new Map();
     this.nsHelpers = new Map();
     this.handled = new WeakSet();
     this.httpLocals = new Map();
@@ -456,6 +458,9 @@ class ScriptExtractor {
       },
     });
     traverse(ast, this.visitors());
+    if (this.passesAllProps)
+      for (const prop of new Set(this.propDecls.values()))
+        this.facts.addRef(this.passesAllProps.from, { decl: prop }, "ref", this.passesAllProps.line);
     return this;
   }
 
@@ -482,7 +487,8 @@ class ScriptExtractor {
     const binding = scope?.getBinding(name);
     if (!binding) return null;
     if (binding.kind === "module") return { import: name };
-    const key = this.declOf.get(binding.path.node);
+    const destructured = binding.path.isVariableDeclarator?.() && binding.path.node.id.type !== "Identifier";
+    const key = destructured ? (this.declKeys.has(name) ? name : null) : this.declOf.get(binding.path.node);
     return key ? { decl: key } : null;
   }
 
@@ -729,6 +735,7 @@ class ScriptExtractor {
     if (!init || init.type !== "CallExpression") return;
     const callee = memberChain(init.callee).join(".");
     if (callee === "defineEmits") this.emitVars.add(name);
+    if (["defineProps", "withDefaults"].includes(callee)) this.propsVar = name;
   }
 
   collectTopLevelExpression(expr) {
@@ -947,7 +954,8 @@ class ScriptExtractor {
       else if (section === "props")
         this.collectPropsOption(value, (name, n) => {
           options.props.push({ name, line: n.loc.start.line });
-          member(name, "variable", n, "props");
+          const key = member(name, "variable", n, "props");
+          options.members[toCamel(name)] ??= key;
         });
       else if (section === "emits") this.stringsOrKeys(value).forEach(([name, n]) => options.emits.push({ name, line: n.loc.start.line }));
       else if (section === "data") {
@@ -1173,6 +1181,7 @@ class ScriptExtractor {
         const destructured = binding.path.isVariableDeclarator() && binding.path.node.id.type !== "Identifier";
         const key = destructured ? (self.declKeys.has(node.name) ? node.name : null) : self.declOf.get(binding.path.node);
         if (!key || key === from) return;
+        if (key === self.propsVar && !(isMemberExpression(parent) && parent.object === node && !parent.computed)) self.passesAllProps = { from, line };
         self.facts.addRef(from, { decl: key }, isCallee(parent, node) ? (parent.type === "NewExpression" ? "new" : "call") : "ref", line);
       },
       ObjectPattern(path) {
@@ -1260,6 +1269,10 @@ class ScriptExtractor {
       const target = name && this.thisMemberTarget(name, from);
       if (target) this.facts.addRef(from, target, isCallee(parent, node) ? "call" : "ref", line);
     }
+    if (this.propsVar && node.object.type === "Identifier" && node.object.name === this.propsVar && !node.computed) {
+      const binding = path.scope.getBinding(this.propsVar);
+      if (binding?.scope === this.programScope) this.addPropRef(from, node.property.name, line);
+    }
     const instanceOf = !node.computed && node.property.type === "Identifier" && this.instanceClassOf(path.get("object"));
     if (instanceOf && this.declKeys.has(`${instanceOf}.${node.property.name}`))
       this.facts.addRef(from, { decl: `${instanceOf}.${node.property.name}` }, isCallee(parent, node) ? "call" : "ref", line);
@@ -1273,6 +1286,11 @@ class ScriptExtractor {
     this.currentParent = parent;
     this.recordStoreRead(node, from, line);
     this.currentParent = null;
+  }
+
+  addPropRef(from, name, line) {
+    const prop = this.propDecls.get(name);
+    if (prop) this.facts.addRef(from, { decl: prop }, "ref", line);
   }
 
   // `new Foo(...).bar` and `const foo = new Foo(...); foo.bar` resolve to Foo.bar.
@@ -1613,6 +1631,8 @@ class ScriptExtractor {
     const add = (name, n) => {
       (this.setupProps ||= []).push({ name, line: n.loc.start.line });
       if (!this.declKeys.has(name)) this.addDecl(name, name, "variable", n, null, { section: "props" });
+      this.propDecls.set(name, name);
+      this.propDecls.set(toCamel(name), name);
     };
     this.stringsOrKeys(call.arguments?.[0]).forEach(([name, n]) => add(name, n));
     for (const member of call.typeParameters?.params?.[0]?.members || []) {
@@ -1818,6 +1838,8 @@ class TemplateExtractor {
     if (node.type === "MemberExpression" && !node.computed && parent?.type !== "MemberExpression") {
       const chain = memberChain(node);
       if (chain[0] === "$store") this.script.recordStoreRead(node, "#template", line);
+      const setup = this.script.setup;
+      if (setup?.propsVar && chain[0] === setup.propsVar) setup.addPropRef("#template", chain[1], line);
     }
     if (node.type !== "Identifier" || !isReferencePosition(node, parent)) return;
     const name = node.name;
@@ -1886,6 +1908,7 @@ class VueFile {
         if (setup) {
           const target = setup.bindingTarget(name);
           if (target) return target;
+          if (setup.propDecls.has(name)) return { decl: setup.propDecls.get(name) };
         }
         const member = options?.members[name];
         if (member) return { decl: member };
@@ -1938,6 +1961,14 @@ class VueFile {
       tags: template?.tags || [],
     };
   }
+}
+
+function isMemberExpression(node) {
+  return node?.type === "MemberExpression" || node?.type === "OptionalMemberExpression";
+}
+
+function toCamel(name) {
+  return name.replace(/-(\w)/g, (_, c) => c.toUpperCase());
 }
 
 function toPascal(tag) {
