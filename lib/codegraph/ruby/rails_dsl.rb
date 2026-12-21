@@ -60,7 +60,7 @@ module Codegraph
         result
       end
 
-      def apply_fact(owner, fact) # rubocop:disable Metrics/CyclomaticComplexity -- one branch per node/macro kind
+      def apply_fact(owner, fact)
         name = fact[:name]
         args = fact[:args]
         symbols = args.select { it.is_a?(Symbol) || it.is_a?(String) }.map(&:to_s)

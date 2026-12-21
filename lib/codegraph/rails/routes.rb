@@ -224,7 +224,7 @@ module Codegraph
           @lines.pop
         end
 
-        def call_dsl(name, args, opts, block) # rubocop:disable Metrics/CyclomaticComplexity
+        def call_dsl(name, args, opts, block)
           case name
           when *HTTP_VERBS then match(*args, **opts, via: name, &block)
           when :match then match(*args, **opts, &block)
@@ -250,7 +250,7 @@ module Codegraph
           end
         end
 
-        def match(*path_or_actions, as: DEFAULT, via: nil, to: nil, controller: nil, action: nil, on: nil, # rubocop:disable Metrics/ParameterLists
+        def match(*path_or_actions, as: DEFAULT, via: nil, to: nil, controller: nil, action: nil, on: nil,
                   defaults: nil, format: nil, path: nil, **mapping)
           if path_or_actions.none? && mapping.any?
             hash_path, hash_to = mapping.find { |key, _| key.is_a?(String) }
@@ -947,7 +947,7 @@ module Codegraph
           [args, opts]
         end
 
-        def value(node) # rubocop:disable Metrics/CyclomaticComplexity
+        def value(node)
           case node
           when Prism::SymbolNode then node.unescaped.to_sym
           when Prism::StringNode then node.unescaped

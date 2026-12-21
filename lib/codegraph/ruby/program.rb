@@ -187,12 +187,12 @@ module Codegraph
 
       def build_methods
         @facts.each do |file, facts|
-          facts[:methods].each do |fact|
+          facts[:methods].each_with_index do |fact, index|
             next if fact[:let]
 
             owner = owner_of(file, fact[:scope])
             side = fact[:singleton] ? :singleton : :instance
-            add_method(owner, side, fact[:name], fact.merge(file:, owner:, side:))
+            add_method(owner, side, fact[:name], fact.merge(file:, owner:, side:, index:))
           end
         end
       end
@@ -201,9 +201,7 @@ module Codegraph
         @decls.each_value do |decl|
           decl.scopes.each do |scope|
             superclass = scope.fact[:superclass]
-            if superclass && decl.superclass.nil?
-              decl.superclass = superclass_name(superclass, scope)
-            end
+            decl.superclass = superclass_name(superclass, scope) if superclass && decl.superclass.nil?
           end
         end
         @facts.each do |file, facts|

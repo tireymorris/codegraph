@@ -1,0 +1,44 @@
+AllCops:
+  NewCops: enable
+  TargetRubyVersion: 3.4
+  SuggestExtensions: false
+  Exclude:
+    - "node_modules/**/*"
+    - "tmp/**/*"
+    - "vendor/**/*"
+
+Style/StringLiterals:
+  EnforcedStyle: double_quotes
+Style/HashSyntax:
+  EnforcedShorthandSyntax: always
+Style/Documentation:
+  Enabled: false
+Style/FrozenStringLiteralComment:
+  Enabled: false
+Style/SymbolArray:
+  Enabled: false
+Style/WordArray:
+  Enabled: false
+Style/RegexpLiteral:
+  Enabled: false
+Layout/EmptyLinesAroundAccessModifier:
+  EnforcedStyle: only_before
+Layout/MultilineMethodCallIndentation:
+  EnforcedStyle: indented
+Layout/MultilineOperationIndentation:
+  EnforcedStyle: indented
+Layout/LineLength:
+  Enabled: false
+Metrics:
+  Enabled: false
+Metrics/BlockLength:
+  Exclude:
+    - "spec/**/*.rb"
+Style/StringLiteralsInInterpolation:
+  Enabled: false
+Style/RescueStandardError:
+  Enabled: false
+Style/SafeNavigationChainLength:
+  Max: 6
+Layout/LineEndStringConcatenationIndentation:
+  EnforcedStyle: indented

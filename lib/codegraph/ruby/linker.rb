@@ -11,9 +11,6 @@ module Codegraph
     # methods, schema, routes, constant references and type-resolved call edges. Calls that can't be
     # bound to a definition land in graph unresolved index (name → sites) instead of edges.
     class Linker
-      DISPATCH = {
-        %w[AbstractService call] => "perform_service"
-      }.freeze
       JOB_METHODS = %w[perform_async perform_in perform_at perform_bulk perform_later perform_now perform_inline].freeze
       MAILER_ROOTS = %w[ActionMailer::Base ApplicationMailer].freeze
       CONTROLLER_ROOTS = %w[ActionController::Base ApplicationController ActionController::API].freeze
@@ -233,13 +230,11 @@ module Codegraph
         @graph.add_edge(caller_id(file, ref[:scope], ref[:method], line: ref[:line]), ensure_const_node(qname), :references, file:, line: ref[:line], via: ref[:string] ? "string" : nil)
       end
 
-      def emit_call(file, facts, call) # rubocop:disable Metrics/CyclomaticComplexity -- one branch per node/macro kind
+      def emit_call(file, facts, call)
         from = caller_id(file, call[:scope], call[:method], line: call[:line])
         ctx = context_for(file, facts, call)
         name = call[:name]
-        if call[:receiver] == [:super]
-          return emit_super(file, facts, call, from)
-        end
+        return emit_super(file, facts, call, from) if call[:receiver] == [:super]
 
         return if call[:receiver] == [:self] && ctx.lets&.call(name)
 
@@ -303,10 +298,12 @@ module Codegraph
 
       def emit_string_dispatch(from, call, file)
         qname, known = @program.resolve_const(call[:class_arg], file, 0)
-        target = known && (@program.lookup(qname, "perform_service", singleton: false) || @program.lookup(qname, "call", singleton: true))
-        return unless target
-
-        @graph.add_edge(from, @program.method_id(target[:owner], target[:side], target[:name]), :dispatches, file:, line: call[:line], confidence: :inferred, via: "#{call[:name]}(string)")
+        entry = known && @program.lookup(qname, "call", singleton: true)
+        targets = entry ? late_bound_targets(entry, qname) : []
+        targets = [entry] if targets.empty? && entry
+        targets.each do |target|
+          @graph.add_edge(from, @program.method_id(target[:owner], target[:side], target[:name]), :dispatches, file:, line: call[:line], confidence: :inferred, via: "#{call[:name]}(string)")
+        end
       end
 
       def emit_super(file, facts, call, from)
@@ -325,14 +322,36 @@ module Codegraph
         return unless type && type[0] == :singleton
 
         receiver = type[1]
-        target_name = DISPATCH[[method[:owner], method[:name]]]
-        target_name ||= "perform" if JOB_METHODS.include?(method[:name]) || JOB_METHODS.include?(call[:name])
-        return unless target_name
+        targets = late_bound_targets(method, receiver)
+        targets << @program.lookup(receiver, "perform", singleton: false) if JOB_METHODS.include?(method[:name]) || JOB_METHODS.include?(call[:name])
+        targets.compact.uniq.each do |target|
+          @graph.add_edge(from, @program.method_id(target[:owner], target[:side], target[:name]), :dispatches, file:, line: call[:line], confidence:, via: method[:name], receiver:)
+        end
+      end
 
-        target = @program.lookup(receiver, target_name, singleton: false)
-        return unless target
+      # Methods a base-class method reaches on `self` that the receiver class overrides, e.g.
+      # `def self.call = new.call` + `def call = perform` makes `Sub.call` dispatch to `Sub#perform`.
+      def late_bound_targets(method, receiver, depth = 0, seen = Set.new)
+        return (@late_bound ||= {})[[method.object_id, receiver]] ||= late_bound_targets(method, receiver, 1, seen).uniq if depth.zero?
+        return [] if depth > 3 || method[:owner] == receiver || !method[:index] || !seen.add?(method.object_id)
 
-        @graph.add_edge(from, @program.method_id(target[:owner], target[:side], target[:name]), :dispatches, file:, line: call[:line], confidence:, via: method[:name], receiver:)
+        calls_in(method).flat_map do |call|
+          ctx = Types::Ctx.new(file: method[:file], scope: call[:scope], owner: receiver, singleton: method[:side] == :singleton)
+          type, = @types.resolve(call[:receiver], ctx)
+          next [] unless type && type[1] == receiver && %i[instance singleton].include?(type[0])
+
+          singleton = type[0] == :singleton
+          target = @program.lookup(receiver, call[:name], singleton:)
+          next [] unless target
+
+          base = @program.lookup(method[:owner], call[:name], singleton:)
+          target.equal?(base) ? late_bound_targets(target, receiver, depth + 1, seen) : [target]
+        end
+      end
+
+      def calls_in(method)
+        @calls_by_method ||= Hash.new { |hash, file| hash[file] = (@facts[file]&.dig(:calls) || []).group_by { it[:method] } }
+        @calls_by_method[method[:file]][method[:index]] || []
       end
 
       def emit_string(file, string)

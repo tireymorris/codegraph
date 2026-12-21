@@ -119,9 +119,7 @@ module Codegraph
           end_line: node.location.end_line, visibility: current_visibility(ctx, singleton),
           params: param_names(node.parameters), returns: nil, class_methods_block: ctx.class_methods
         }
-        if module_function
-          @facts[:methods] << @facts[:methods][index].merge(singleton: false, visibility: :private)
-        end
+        @facts[:methods] << @facts[:methods][index].merge(singleton: false, visibility: :private) if module_function
         body_ctx = Context.new(scope: ctx.scope, method_index: index, singleton:, env:, view: ctx.view)
         visit(node.parameters, body_ctx)
         visit(node.body, body_ctx)
@@ -248,9 +246,7 @@ module Codegraph
           scope: ctx.scope, name:, singleton: false, line: node.location.start_line, end_line: node.location.end_line,
           visibility: :public, params: [], returns: nil, let: true
         }
-        if name != "subject" && node.name.to_s.start_with?("subject")
-          @facts[:methods] << @facts[:methods][index].merge(name: "subject")
-        end
+        @facts[:methods] << @facts[:methods][index].merge(name: "subject") if name != "subject" && node.name.to_s.start_with?("subject")
         body_ctx = ctx.with(env: ctx.env.dup)
         visit(body, body_ctx)
         @facts[:methods][index][:returns] = return_type(body, body_ctx)
@@ -390,7 +386,7 @@ module Codegraph
         @facts[:calls] << call_fact(name, receiver, node, ctx, via:)
       end
 
-      def record_strings(node, args, ctx) # rubocop:disable Metrics/CyclomaticComplexity -- one branch per node/macro kind
+      def record_strings(node, args, ctx)
         first = args.first
         if first.is_a?(Prism::KeywordHashNode) && %i[render render_to_string].include?(node.name)
           options = literal(first, ctx)
@@ -407,8 +403,7 @@ module Codegraph
         kind =
           if %i[t translate].include?(node.name) && [nil, "I18n"].include?(receiver)
             :i18n
-          elsif (receiver == "Flipper" && %i[enabled? enable disable [] enable_actor disable_actor].include?(node.name)) ||
-              %i[feature_enabled? flipper_enabled?].include?(node.name)
+          elsif receiver == "Flipper" && %i[enabled? enable disable [] enable_actor disable_actor].include?(node.name)
             :flag
           elsif %i[render render_to_string].include?(node.name) && node.receiver.nil?
             :render
@@ -431,7 +426,7 @@ module Codegraph
         }
       end
 
-      def type_of(node, ctx) # rubocop:disable Metrics/CyclomaticComplexity -- one branch per node/macro kind
+      def type_of(node, ctx)
         case node
         when nil then nil
         when Prism::SelfNode then [:self]
@@ -469,9 +464,7 @@ module Codegraph
 
           return nil
         end
-        if %i[constantize safe_constantize].include?(name) && node.receiver.is_a?(Prism::StringNode) && node.receiver.unescaped.match?(CLASS_NAME)
-          return [:const, { path: node.receiver.unescaped, scope: ROOT }]
-        end
+        return [:const, { path: node.receiver.unescaped, scope: ROOT }] if %i[constantize safe_constantize].include?(name) && node.receiver.is_a?(Prism::StringNode) && node.receiver.unescaped.match?(CLASS_NAME)
 
         receiver = type_of(node.receiver, ctx)
         return nil unless receiver

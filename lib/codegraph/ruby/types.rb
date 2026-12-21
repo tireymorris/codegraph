@@ -82,7 +82,7 @@ module Codegraph
         in [:instance, qname]
           return [[:singleton, qname], confidence] if name == "class"
 
-          from_method(@program.lookup(qname, name, singleton: false), confidence) || [nil, nil]
+          from_method(@program.lookup(qname, name, singleton: false), confidence, receiver: qname) || [nil, nil]
         in [:relation, qname]
           return [[:instance, qname], confidence] if ELEMENT_METHODS.include?(name) || FINDER_METHODS.include?(name)
           return [[:array, [:instance, qname]], confidence] if ARRAY_METHODS.include?(name)
@@ -104,7 +104,7 @@ module Codegraph
       end
 
       private
-      def evaluate(expr, ctx) # rubocop:disable Metrics/CyclomaticComplexity -- one branch per node/macro kind
+      def evaluate(expr, ctx)
         case expr
         in [:self]
           return [[:instance, "ActionView::Base"], :exact] if ctx.owner == "ActionView::Base"
@@ -171,23 +171,27 @@ module Codegraph
           result = via_type && return_type(via_type, method[:delegate_method], lower(confidence, via_confidence))
           return result&.first ? result : nil
         end
-        if receiver && method[:owner] == "AbstractService" && method[:name] == "call"
-          target = @program.lookup(receiver, "perform_service", singleton: false)
-          return target && from_method(target, confidence)
-        end
         return unless method[:returns] && method[:file]
 
-        key = method.object_id
+        late_bound = receiver && receiver != method[:owner] && self_dependent?(method[:returns])
+        key = late_bound ? [method.object_id, receiver] : method.object_id
         unless @method_memo.key?(key)
           @method_memo[key] = [nil, nil]
-          @method_memo[key] = resolve(method[:returns], method_ctx(method))
+          @method_memo[key] = resolve(method[:returns], method_ctx(method, owner: late_bound ? receiver : method[:owner]))
         end
         result, result_confidence = @method_memo[key]
         result && [result, lower(confidence, result_confidence, :inferred)]
       end
 
-      def method_ctx(method)
-        Ctx.new(file: method[:file], scope: method[:scope], owner: method[:owner], singleton: method[:side] == :singleton)
+      def self_dependent?(expr)
+        return false unless expr.is_a?(Array)
+        return true if expr == [:self]
+
+        expr.any? { self_dependent?(it) }
+      end
+
+      def method_ctx(method, owner: method[:owner])
+        Ctx.new(file: method[:file], scope: method[:scope], owner:, singleton: method[:side] == :singleton)
       end
 
       def model_query(qname, name, confidence)

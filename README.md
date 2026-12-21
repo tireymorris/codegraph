@@ -1,6 +1,6 @@
 # codegraph
 
-Semantic graph of a Rails + Vue 2 codebase (Ruby/Rails + JS/Vue), served read-only over MCP. Built against TravelJoy, so some conventions (`AbstractService#perform_service`, `joy_fetch`, `tj_routes`) are baked in.
+Semantic graph of a Rails + Vue 2 codebase (Ruby/Rails + JS/Vue), served read-only over MCP. App conventions are inferred from the code rather than configured: service-style base classes (`def self.call = new.call` → the hook a subclass overrides), HTTP client modules (any module exporting two or more HTTP verbs, or a known HTTP package), js-routes imports, and translation wrappers (functions that forward their first argument to `t`).
 
 ## Setup
 
@@ -65,7 +65,7 @@ Edge: `{ from:, to:, type:, file:, line:, props: {} }` — `file`/`line` are the
 | `flag`                                                                     | `flag:magic_embed`                                                  | Flipper                                                                                              |
 | `i18n_key`                                                                 | `i18n:trips.show.title`                                             |                                                                                                      |
 | `spec`                                                                     | `spec:spec/models/trip_spec.rb`                                     | RSpec files                                                                                          |
-| `js_module`                                                                | `js:app/javascript/shared/plugins/joy_fetch.js`                     | `.js`, `.ts`, `.vue` (script part)                                                                   |
+| `js_module`                                                                | `js:app/javascript/shared/http.js`                                  | `.js`, `.ts`, `.vue` (script part)                                                                   |
 | `js_function`, `js_class`, `js_variable`                                   | `js:<path>#<name>` (top-level), `js:<path>#<outer>.<name>` (nested) |                                                                                                      |
 | `vue_component`                                                            | `vue:<path>`                                                        | `props.props`, `props.emits`                                                                         |
 | `vuex_module`, `vuex_state`, `vuex_getter`, `vuex_mutation`, `vuex_action` | `vuex:<namespace>/<name>`                                           |                                                                                                      |
@@ -75,9 +75,9 @@ Edge: `{ from:, to:, type:, file:, line:, props: {} }` — `file`/`line` are the
 
 Structure: `contains` (parent → child declaration), `inherits`, `includes`, `extends`, `prepends`, `overrides`, `alias_of`.
 
-Ruby semantics: `calls` (`props.confidence`: `exact` | `inferred`), `calls_unresolved` (to `name:<method>`, `props.receiver` = inferred type or nil), `references` (constants), `instantiates`, `super`, `callback` (before_action/before_save/validate … → method), `association` (model → model, `props.macro`), `delegates_to`, `dispatches` (template-method hops like `Service.call` → `#perform_service`, `perform_async` → `#perform`), `enqueues`, `reads_column`/`backed_by` (model → table), `routes_to` (route → controller action), `uses_route` (`*_path`/`*_url` → route), `renders` (action/view → view, view → partial), `uses_flag`, `translates`, `tests` (spec → subject), `builds` (factory → class).
+Ruby semantics: `calls` (`props.confidence`: `exact` | `inferred`), `calls_unresolved` (to `name:<method>`, `props.receiver` = inferred type or nil), `references` (constants), `instantiates`, `super`, `callback` (before_action/before_save/validate … → method), `association` (model → model, `props.macro`), `delegates_to`, `dispatches` (template-method hops like `Service.call` → the subclass's overridden hook, `perform_async` → `#perform`), `enqueues`, `reads_column`/`backed_by` (model → table), `routes_to` (route → controller action), `uses_route` (`*_path`/`*_url` → route), `renders` (action/view → view, view → partial), `uses_flag`, `translates`, `tests` (spec → subject), `builds` (factory → class).
 
-JS/Vue semantics: `imports` (module → module/package, `props.names`), `exports`, `references` (identifier → resolved binding), `calls`, `renders` (component → child component, `props.props` passed), `emits` (component → event name node `vue_event:<name>`), `listens` (parent → child, `props.event`, `props.handler`), `dispatches`/`commits`/`maps_getter` (→ vuex nodes), `fetches` (JS call site → route, via `joy_fetch` / `fetch` URL patterns), `mounts` (view → pack module via `vite_javascript_tag`).
+JS/Vue semantics: `imports` (module → module/package, `props.names`), `exports`, `references` (identifier → resolved binding), `calls`, `renders` (component → child component, `props.props` passed), `emits` (component → event name node `vue_event:<name>`), `listens` (parent → child, `props.event`, `props.handler`), `dispatches`/`commits`/`maps_getter` (→ vuex nodes), `fetches` (JS call site → route, via detected HTTP clients / `fetch` URL patterns), `mounts` (view → pack module via `vite_javascript_tag`).
 
 ### JS/Vue specifics
 

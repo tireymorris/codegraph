@@ -6,6 +6,9 @@ module Codegraph
   module JS
     # Turns per-file facts from extract.mjs into graph nodes and cross-file edges.
     class Linker
+      HTTP_PACKAGES = %w[axios ky ofetch redaxios superagent].freeze
+      HTTP_VERBS = %w[get post put patch delete _delete].freeze
+
       LANG = "js"
       RESOLVE_EXTENSIONS = %w[.js .mjs .ts .vue .json].freeze
       DECL_KINDS = {
@@ -184,6 +187,7 @@ module Codegraph
         facts[:fetches].each { link_fetch(file, it) }
         (facts[:routes] || []).each { link_route_helper(file, it) }
         facts[:i18n].each { link_i18n(file, it) }
+        (facts[:i18n_candidates] || []).each { link_i18n(file, it) if i18n_wrappers.include?(it[:fn]) }
       end
 
       def link_imports(facts)
@@ -456,7 +460,22 @@ module Codegraph
 
       def pascal(name) = name.split(/[-_]/).map(&:capitalize).join
 
+      # Imported verbs count as HTTP calls only when the module exports at least two HTTP verbs (so lodash's
+      # `get` doesn't), or comes from a known HTTP package. `this.$api.post(...)` globals need a literal path.
+      def http_client?(file, fetch)
+        client = fetch[:client]
+        return true unless client
+        return fetch[:helper].present? || fetch[:url].to_s.start_with?("/") if client.start_with?("$")
+        return true if HTTP_PACKAGES.include?(client.split("/").first)
+
+        target = resolve_specifier(file, client)
+        exports = target && @facts.dig(target, :exports)
+        exports.present? && exports.count { HTTP_VERBS.include?(it[:name].to_s) } >= 2
+      end
+
       def link_fetch(file, fetch)
+        return unless http_client?(file, fetch)
+
         from = source_id(file, fetch[:from])
         if fetch[:helper]
           id = route_helper_node(fetch[:helper])
@@ -474,6 +493,10 @@ module Codegraph
       end
 
       def route_helper_node(helper) = ensure_node("route_helper:#{helper}", "route_helper", helper, lang: nil)
+
+      def i18n_wrappers
+        @i18n_wrappers ||= @facts.values.flat_map { it[:i18n_wrappers] || [] }.to_set
+      end
 
       def link_i18n(file, usage)
         id = "i18n:#{usage[:key]}"

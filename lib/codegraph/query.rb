@@ -283,7 +283,7 @@ module Codegraph
       props = node[:props]
       name = node[:name].to_s
       return true if node[:kind] == :method && props[:visibility] == :public && props[:owner].to_s.end_with?("Controller", "Mailer", "Job", "Worker", "Tool", "Serializer", "Channel", "Preview")
-      return true if %w[initialize perform perform_service call method_missing respond_to_missing? to_s as_json inspect].include?(name)
+      return true if %w[initialize perform call method_missing respond_to_missing? to_s as_json inspect].include?(name)
       return true if node[:lang] != :ruby && node[:id].include?(".props.")
       return true if node[:lang] != :ruby && (VUE_HOOKS.include?(name) || name.start_with?("watch:") || props[:section] == "watch")
       return true if node[:locations].all? { it[:file].to_s.start_with?("spec/", "db/", "config/") }

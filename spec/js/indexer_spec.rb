@@ -15,7 +15,8 @@ RSpec.describe Codegraph::JS::Indexer do
 
   let(:sources) do
     {
-      "app/javascript/shared/plugins/joy_fetch.js" => "export const post = (url) => fetch(url, { method: 'POST' });\n",
+      "app/javascript/shared/i18n.js" => "window.tt = (key, params) => window.t(key, params);\n",
+      "app/javascript/shared/http.js" => "export const get = (url) => fetch(url);\nexport const post = (url) => fetch(url, { method: 'POST' });\n",
       "app/javascript/shared/save_button.vue" => <<~VUE,
         <template><button @click="$emit('saved', title)">{{ title }}</button></template>
         <script>
@@ -24,30 +25,31 @@ RSpec.describe Codegraph::JS::Indexer do
         </script>
       VUE
       "app/javascript/shared/highlightable.js" => "export default { methods: { clearHighlight() {} } };\n",
-      "app/javascript/pages/trip_page.vue" => <<~VUE
+      "app/javascript/pages/order_page.vue" => <<~VUE
         <template><save-button ref="button" :title="label" @saved="archive" /></template>
         <script setup>
         import SaveButton from "@/shared/save_button.vue";
-        import { post } from "@/shared/plugins/joy_fetch.js";
+        import { post } from "@/shared/http.js";
 
         const label = "Archive";
         function archive() {
+          window.tt("orders.archive.confirm");
           this.$refs.button.focus();
-          post(`/trips/${label}/archive`);
+          post(`/orders/${label}/archive`);
         }
         </script>
       VUE
     }
   end
 
-  let(:page) { "vue:app/javascript/pages/trip_page.vue" }
+  let(:page) { "vue:app/javascript/pages/order_page.vue" }
 
   before { skip "needs node_modules with @babel/parser" unless Pathname(File.expand_path("../../node_modules/@babel/parser", __dir__)).exist? }
 
   def edges(from, type) = graph.out_edges(from, type:)
 
   it "binds imported calls to the exporting declaration" do
-    expect(edges("js:app/javascript/pages/trip_page.vue#archive", :calls).pluck(:to)).to include("js:app/javascript/shared/plugins/joy_fetch.js#post")
+    expect(edges("js:app/javascript/pages/order_page.vue#archive", :calls).pluck(:to)).to include("js:app/javascript/shared/http.js#post")
   end
 
   it "resolves template tags to components with the props they pass" do
@@ -63,16 +65,20 @@ RSpec.describe Codegraph::JS::Indexer do
     expect(edges("vue:app/javascript/shared/save_button.vue", :emits).pluck(:to)).to include("vue_event:saved")
   end
 
-it "binds $refs calls to the referenced child component's method" do
-  expect(edges("js:app/javascript/pages/trip_page.vue#archive", :calls).pluck(:to)).to include("js:app/javascript/shared/save_button.vue#focus")
-end
+  it "binds $refs calls to the referenced child component's method" do
+    expect(edges("js:app/javascript/pages/order_page.vue#archive", :calls).pluck(:to)).to include("js:app/javascript/shared/save_button.vue#focus")
+  end
 
-it "binds this-calls to members of a default-export mixin" do
-  expect(edges("js:app/javascript/shared/save_button.vue#focus", :calls).pluck(:to))
-    .to include("js:app/javascript/shared/highlightable.js#default.clearHighlight")
-end
+  it "binds this-calls to members of a default-export mixin" do
+    expect(edges("js:app/javascript/shared/save_button.vue#focus", :calls).pluck(:to))
+      .to include("js:app/javascript/shared/highlightable.js#default.clearHighlight")
+  end
+
+  it "records keys passed to app-defined translation wrappers" do
+    expect(graph.node?("i18n:orders.archive.confirm")).to be(true)
+  end
 
   it "records fetched URL patterns with params" do
-    expect(graph.node?("url:POST /trips/:param/archive")).to be(true)
+    expect(graph.node?("url:POST /orders/:param/archive")).to be(true)
   end
 end
