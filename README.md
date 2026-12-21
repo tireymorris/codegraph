@@ -1,6 +1,12 @@
 # codegraph
 
-Semantic graph of a Rails codebase (Ruby/Rails + JS/TS, with Vue 2 and JSX), served read-only over MCP. Not read: Haml and Slim templates, `db/structure.sql`, engines outside `app` and `lib`. App conventions are inferred from the code rather than configured: service-style base classes (`def self.call = new.call` → the hook a subclass overrides), HTTP client modules (any module exporting two or more HTTP verbs, or a known HTTP package), js-routes imports, and translation wrappers (functions that forward their first argument to `t`).
+A better primitive for coding agents than text search: a graph of how a Rails codebase connects.
+
+Agents usually learn a codebase by grepping, reading and grepping again. But grep finds text, not meaning. It can't follow a route helper to its controller, see a method Rails generates, or tell one model's `status` from another's, and an empty result doesn't say whether nothing uses the code or grep couldn't see the link. codegraph works out those connections ahead of time, so "what uses this?", "how does A reach B?" and "what could this change break?" each take one call. Grep is still the right tool for exact text.
+
+## What it covers
+
+Ruby/Rails and JS/TS, with Vue 2 and JSX, served read-only over MCP. Not read: Haml and Slim templates, `db/structure.sql`, engines outside `app` and `lib`. App conventions are inferred from the code rather than configured: service-style base classes (`def self.call = new.call` → the hook a subclass overrides), HTTP client modules (any module exporting two or more HTTP verbs, or a known HTTP package), js-routes imports, and translation wrappers (functions that forward their first argument to `t`).
 
 ## Setup
 
