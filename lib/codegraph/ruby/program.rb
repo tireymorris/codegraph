@@ -1,0 +1,252 @@
+# frozen_string_literal: true
+
+require "active_support/core_ext/enumerable"
+require "active_support/core_ext/object/blank"
+module Codegraph
+  module Ruby
+    # Whole-program view over per-file facts: qualified names, constant resolution (lexical scope, then
+    # ancestors, then top level), ancestor chains (prepend/include/superclass, extend, concerns) and
+    # method lookup in Ruby's resolution order.
+    class Program
+      Scope = Struct.new(:file, :id, :kind, :qname, :parent, :fact, keyword_init: true)
+      Decl = Struct.new(:qname, :kind, :scopes, :superclass, :mixins, :consts, keyword_init: true)
+
+      attr_reader :facts, :decls, :methods, :consts
+
+      def initialize(facts_by_file)
+        @facts = facts_by_file
+        @scopes = {}
+        @decls = {}
+        @consts = {}
+        @methods = {}
+        @ancestor_memo = {}
+        @singleton_memo = {}
+        build_scopes
+        build_consts
+        build_methods
+        resolve_hierarchy
+        @const_memo = {}
+      end
+
+      def scope(file, id) = @scopes[[file, id]]
+
+      def class?(qname) = @decls[qname]&.kind == :class
+
+      def declared?(qname) = (@lookup_decls || @decls).key?(qname) || @consts.key?(qname)
+
+      def concern?(qname) = @decls[qname]&.mixins&.any? { it[:kind] == :extend && it[:qname] == "ActiveSupport::Concern" }
+
+      def lexical_chain(file, scope_id)
+        chain = []
+        scope = scope(file, scope_id)
+        while scope
+          chain << scope.qname if %i[class module].include?(scope.kind)
+          scope = scope.parent && scope(file, scope.parent)
+        end
+        chain.uniq
+      end
+
+      # => [qname, known?]
+      def resolve_const(path, file, scope_id)
+        return @const_memo[[path, file, scope_id]] ||= resolve_const_uncached(path, file, scope_id) if @const_memo
+
+        resolve_const_uncached(path, file, scope_id)
+      end
+
+      def resolve_const_uncached(path, file, scope_id)
+        return resolve_members(path.delete_prefix("::").split("::"), nil) if path.start_with?("::")
+
+        first, *rest = path.split("::")
+        chain = lexical_chain(file, scope_id)
+        found = chain.lazy.map { "#{it}::#{first}" }.find { declared?(it) }
+        found ||= chain.first && ancestor_const(chain.first, first)
+        found ||= first if declared?(first)
+        return [[first, *rest].join("::"), false] unless found
+
+        resolve_members(rest, found)
+      end
+
+      def ancestors(qname)
+        return @ancestor_memo[qname] if @ancestor_memo.key?(qname)
+
+        @ancestor_memo[qname] = [qname]
+        decl = @decls[qname]
+        return @ancestor_memo[qname] = [qname] unless decl
+
+        mixins = decl.mixins.select { it[:qname] }
+        prepends = mixins.select { it[:kind] == :prepend }.reverse.flat_map { ancestors(it[:qname]) }
+        includes = mixins.select { it[:kind] == :include }.reverse.flat_map { ancestors(it[:qname]) }
+        superclass = decl.superclass ? ancestors(decl.superclass) : []
+        @ancestor_memo[qname] = (prepends + [qname] + includes + superclass).uniq
+      end
+
+      # Singleton-side lookup chain as [qname, side] pairs; side is :singleton or :instance (extended modules).
+      def singleton_ancestors(qname)
+        @singleton_memo[qname] ||= begin
+          chain = []
+          ancestors(qname).each do |ancestor|
+            decl = @decls[ancestor]
+            own_class = decl.nil? || decl.kind == :class || ancestor == qname
+            chain << [ancestor, :singleton] if own_class || concern?(ancestor)
+            if decl && own_class
+              decl.mixins.select { it[:kind] == :extend && it[:qname] }.reverse_each do |mixin|
+                ancestors(mixin[:qname]).each { chain << [it, :instance] }
+              end
+            end
+            class_methods = "#{ancestor}::ClassMethods"
+            ancestors(class_methods).each { chain << [it, :instance] } if @decls.key?(class_methods) && ancestor != qname
+          end
+          chain.uniq
+        end
+      end
+
+      def descendants(qname) = @decls.keys.select { |other| other != qname && ancestors(other).include?(qname) }
+
+      def lookup(qname, name, singleton:, after: nil)
+        chain = singleton ? singleton_ancestors(qname) : ancestors(qname).map { [it, :instance] }
+        chain = chain.drop(chain.index(after) + 1) if after && chain.index(after)
+        chain.each do |owner, side|
+          method = @methods.dig(owner, side, name)
+          return method if method
+        end
+        nil
+      end
+
+      def add_method(owner, side, name, record)
+        ((@methods[owner] ||= {})[side] ||= {})[name] ||= record
+      end
+
+      def method_id(owner, side, name) = "rb:#{owner}#{side == :singleton ? '.' : '#'}#{name}"
+
+      def owner_of(file, scope_id)
+        scope = scope(file, scope_id)
+        scope = scope(file, scope.parent) while scope && %i[class module root].exclude?(scope.kind)
+        scope&.qname.to_s.empty? ? "Object" : scope.qname
+      end
+
+      private
+      def build_scopes
+        pending = []
+        @facts.each do |file, facts|
+          facts[:scopes].each do |fact|
+            pending << [file, fact]
+          end
+        end
+        3.times do
+          @lookup_decls = @decls
+          @decls = {}
+          pending.each { |file, fact| assign_qname(file, fact) }
+        end
+        @lookup_decls = nil
+        pending.each { |file, fact| register_decl(file, fact) }
+      end
+
+      def assign_qname(file, fact)
+        parent = fact[:parent] && @scopes[[file, fact[:parent]]]
+        parent_q = parent&.qname.to_s
+        qname =
+          case fact[:kind]
+          when :root then ""
+          when :class, :module then qualify(fact[:path], parent_q, file, fact[:parent])
+          else parent_q
+          end
+        @scopes[[file, fact[:id]]] = Scope.new(file:, id: fact[:id], kind: fact[:kind], qname:, parent: fact[:parent], fact:)
+        return unless %i[class module].include?(fact[:kind])
+
+        @decls[qname] ||= Decl.new(qname:, kind: fact[:kind], scopes: [], superclass: nil, mixins: [], consts: [])
+      end
+
+      def qualify(path, parent_q, file, parent_id)
+        return path.delete_prefix("::") if path.start_with?("::")
+        return [parent_q, path].reject(&:empty?).join("::") unless path.include?("::")
+
+        head, rest = path.split("::", 2)
+        resolved, = resolve_const(head, file, parent_id) if @scopes.key?([file, parent_id])
+        "#{resolved || head}::#{rest}"
+      end
+
+      def register_decl(file, fact)
+        return unless %i[class module].include?(fact[:kind])
+
+        scope = @scopes[[file, fact[:id]]]
+        decl = @decls[scope.qname]
+        decl.kind = :class if fact[:kind] == :class
+        decl.scopes << scope
+      end
+
+      def build_consts
+        @facts.each do |file, facts|
+          facts[:consts].each do |fact|
+            owner = @scopes[[file, fact[:scope]]].qname
+            qname = [owner, fact[:name]].reject(&:empty?).join("::")
+            qname = fact[:name].delete_prefix("::") if fact[:name].start_with?("::")
+            @consts[qname] ||= fact.merge(file:, qname:)
+          end
+        end
+      end
+
+      def build_methods
+        @facts.each do |file, facts|
+          facts[:methods].each do |fact|
+            next if fact[:let]
+
+            owner = owner_of(file, fact[:scope])
+            side = fact[:singleton] ? :singleton : :instance
+            add_method(owner, side, fact[:name], fact.merge(file:, owner:, side:))
+          end
+        end
+      end
+
+      def resolve_hierarchy
+        @decls.each_value do |decl|
+          decl.scopes.each do |scope|
+            superclass = scope.fact[:superclass]
+            if superclass && decl.superclass.nil?
+              decl.superclass = superclass_name(superclass, scope)
+            end
+          end
+        end
+        @facts.each do |file, facts|
+          facts[:mixins].each do |mixin|
+            owner = owner_of(file, mixin[:scope])
+            decl = @decls[owner]
+            next unless decl
+
+            qname, = resolve_const(mixin[:const][:path], file, mixin[:const][:scope])
+            decl.mixins << mixin.merge(qname:, file:)
+          end
+        end
+        @ancestor_memo.clear
+      end
+
+      def superclass_name(expr, scope)
+        case expr
+        in [:const, { path:, scope: ref_scope }]
+          resolve_const(path, scope.file, ref_scope).first
+        in [:call, [:const, { path: }], _] if path.end_with?("Migration")
+          path
+        else
+          nil
+        end
+      end
+
+      def ancestor_const(qname, name)
+        ancestors(qname).drop(1).lazy.map { "#{it}::#{name}" }.find { declared?(it) }
+      end
+
+      def resolve_members(segments, base)
+        known = true
+        segments.each do |segment|
+          candidate = base ? "#{base}::#{segment}" : segment
+          unless declared?(candidate)
+            inherited = base && ancestor_const(base, segment)
+            known = false unless inherited
+            candidate = inherited || candidate
+          end
+          base = candidate
+        end
+        [base, known]
+      end
+    end
+  end
+end

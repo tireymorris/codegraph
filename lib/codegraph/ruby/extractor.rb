@@ -1,0 +1,624 @@
+# frozen_string_literal: true
+
+require "active_support/core_ext/enumerable"
+require "active_support/core_ext/object/blank"
+require "prism"
+
+module Codegraph
+  module Ruby
+    # Turns one Ruby source into per-file facts: lexical scopes, definitions, DSL calls, call sites with
+    # symbolic receiver types, constant references. Facts never reference other files, so they cache per file.
+    class Extractor
+      ELEMENT_ITERATORS = %i[
+        each map flat_map collect select filter reject find detect find_each each_with_index each_with_object
+        filter_map sort_by group_by min_by max_by sum any? all? none? count partition index_by each_slice
+        find_in_batches in_batches each_cons uniq_by to_h index_with many? one? delete_if keep_if take_while
+        drop_while sum_by find_all
+      ].freeze
+      SELF_YIELDERS = %i[tap then yield_self with_lock].freeze
+      FACTORY_METHODS = %i[create build build_stubbed create_list build_list build_stubbed_list].freeze
+      SEND_METHODS = %i[send public_send __send__ try try!].freeze
+      VISIBILITY = %i[private public protected private_class_method public_class_method module_function].freeze
+      SPEC_GROUPS = %i[describe context feature shared_examples shared_context shared_examples_for].freeze
+      SPEC_LETS = %i[let let! subject subject!].freeze
+      ROOT = 0
+      CLASS_NAME = /\A(?:::)?[A-Z][A-Za-z0-9]*(?:::[A-Z][A-Za-z0-9]*)*\z/
+      READ_ONLY_COLUMN_METHODS = Set[*%i[where rewhere find_by find_by! exists? order reorder pluck pick select group sum maximum minimum average]].freeze
+      COLUMN_ARG_METHODS = %i[
+        update update! update_columns update_column assign_attributes create create! new build find_or_create_by
+        find_or_create_by! find_or_initialize_by create_or_find_by update_all insert insert_all upsert upsert_all
+        where rewhere find_by find_by! exists? order reorder pluck pick select group sum maximum minimum average
+        increment! decrement! toggle! touch
+      ].freeze
+
+      HANDLERS = {
+        class_node: :visit_class,
+        module_node: :visit_module,
+        singleton_class_node: :visit_singleton_class,
+        def_node: :visit_def,
+        call_node: :visit_call,
+        constant_read_node: :visit_const_ref,
+        constant_path_node: :visit_const_ref,
+        constant_write_node: :visit_const_write,
+        constant_path_write_node: :visit_const_write,
+        local_variable_write_node: :visit_lvar_write,
+        local_variable_or_write_node: :visit_lvar_write,
+        instance_variable_write_node: :visit_ivar_write,
+        instance_variable_or_write_node: :visit_ivar_write,
+        multi_write_node: :visit_multi_write,
+        alias_method_node: :visit_alias,
+        super_node: :visit_super,
+        forwarding_super_node: :visit_super,
+        block_node: :visit_block_node,
+        lambda_node: :visit_lambda
+      }.freeze
+
+      Context = Struct.new(:scope, :method_index, :singleton, :env, :view, :sclass, :class_methods, :factory, keyword_init: true) do
+        def with(**changes) = Context.new(**to_h, **changes)
+      end
+
+      def self.extract(source, file:, view: false) = new(source, file:, view:).extract
+
+      def initialize(source, file:, view: false)
+        @source = source
+        @file = file
+        @view = view
+        @facts = {
+          file:, scopes: [{ id: ROOT, kind: :root, path: nil, parent: nil, line: 1 }],
+          methods: [], mixins: [], consts: [], dsl: [], calls: [], refs: [], ivars: [], strings: [], factories: [],
+          errors: []
+        }
+        @visibility = {}
+      end
+
+      def extract
+        result = Prism.parse(@source, filepath: @file)
+        @facts[:errors] = result.errors.first(3).map { "#{it.location.start_line}: #{it.message}" }
+        visit(result.value, Context.new(scope: ROOT, method_index: nil, singleton: false, env: {}, view: @view))
+        @facts
+      end
+
+      private
+      def visit(node, ctx)
+        return unless node
+
+        handler = HANDLERS[node.type]
+        handler ? send(handler, node, ctx) : visit_children(node, ctx)
+      end
+
+      def visit_children(node, ctx) = node.compact_child_nodes.each { visit(it, ctx) }
+
+      def visit_class(node, ctx)
+        visit_const_ref(node.superclass, ctx) if node.superclass
+        superclass = type_of(node.superclass, ctx) if node.superclass
+        scope = add_scope(:class, const_path(node.constant_path), ctx, node, superclass:)
+        visit(node.body, ctx.with(scope:, method_index: nil, singleton: true, env: {}))
+      end
+
+      def visit_module(node, ctx)
+        scope = add_scope(:module, const_path(node.constant_path), ctx, node)
+        visit(node.body, ctx.with(scope:, method_index: nil, singleton: true, env: {}))
+      end
+
+      def visit_singleton_class(node, ctx)
+        return visit_children(node, ctx) unless node.expression.is_a?(Prism::SelfNode)
+
+        saved = @visibility[[ctx.scope, true]]
+        @visibility[[ctx.scope, true]] = :public
+        visit(node.body, ctx.with(singleton: true, method_index: nil, env: {}, sclass: true))
+        @visibility[[ctx.scope, true]] = saved
+      end
+
+      def visit_def(node, ctx)
+        module_function = @visibility[[ctx.scope, false]] == :module_function && !ctx.sclass
+        singleton = [node.receiver.is_a?(Prism::SelfNode), ctx.sclass, module_function].any?
+        env = param_env(node.parameters)
+        index = @facts[:methods].size
+        @facts[:methods] << {
+          scope: ctx.scope, name: node.name.to_s, singleton:, line: node.location.start_line,
+          end_line: node.location.end_line, visibility: current_visibility(ctx, singleton),
+          params: param_names(node.parameters), returns: nil, class_methods_block: ctx.class_methods
+        }
+        if module_function
+          @facts[:methods] << @facts[:methods][index].merge(singleton: false, visibility: :private)
+        end
+        body_ctx = Context.new(scope: ctx.scope, method_index: index, singleton:, env:, view: ctx.view)
+        visit(node.parameters, body_ctx)
+        visit(node.body, body_ctx)
+        @facts[:methods][index][:returns] = return_type(node.body, body_ctx)
+        node.name
+      end
+
+      def visit_call(node, ctx)
+        return visit_spec_group(node, ctx) if spec_group?(node, ctx)
+        return visit_let(node, ctx) if SPEC_LETS.include?(node.name) && node.receiver.nil? && spec_scope?(ctx)
+        return visit_factory_dsl(node, ctx) if factory_dsl?(node, ctx)
+        return visit_body_dsl(node, ctx) if node.receiver.nil? && ctx.method_index.nil? && class_body?(ctx)
+        return visit_self_writer(node, ctx) if node.receiver.is_a?(Prism::SelfNode) && ctx.method_index.nil? && class_body?(ctx) && node.name.end_with?("=")
+
+        return visit_runner(node, ctx) if node.receiver.nil? && node.name == :runner && string_like?(node.arguments&.arguments&.first)
+
+        record_call(node, ctx)
+        visit(node.receiver, ctx)
+        visit(node.arguments, ctx)
+        visit_call_block(node, ctx)
+      end
+
+      def visit_call_block(node, ctx)
+        block = node.block
+        return unless block
+
+        if block.is_a?(Prism::BlockArgumentNode)
+          sym = block.expression
+          record_raw_call(sym.unescaped, [:elem, type_of(node.receiver, ctx) || [:self]], node, ctx) if sym.is_a?(Prism::SymbolNode)
+          return visit(block, ctx)
+        end
+
+        env = ctx.env.dup
+        params = block_param_names(block)
+        receiver_type = node.receiver ? type_of(node.receiver, ctx) : [:self]
+        if ELEMENT_ITERATORS.include?(node.name) && params.first
+          env[params.first] = [:or, [:elem, receiver_type], [:named, params.first]]
+        elsif SELF_YIELDERS.include?(node.name) && params.first
+          env[params.first] = receiver_type
+        end
+        params.drop(1).each { env[it] ||= [:named, it] }
+        params.first && (env[params.first] ||= [:named, params.first])
+        visit(block.body, ctx.with(env:))
+      end
+
+      def visit_block_node(node, ctx) = visit(node.body, ctx.with(env: ctx.env.dup))
+
+      def visit_lambda(node, ctx)
+        env = ctx.env.dup
+        block_param_names(node).each { env[it] ||= [:named, it] }
+        visit(node.body, ctx.with(env:))
+      end
+
+      def visit_body_dsl(node, ctx)
+        name = node.name
+        args = node.arguments&.arguments || []
+        case name
+        when :include, :extend, :prepend
+          args.each do |arg|
+            ref = const_ref(arg, ctx)
+            ref ? @facts[:mixins] << { scope: ctx.scope, kind: name, const: ref, line: node.location.start_line } : visit(arg, ctx)
+            visit_const_ref(arg, ctx) if ref
+          end
+        when *VISIBILITY
+          visit_visibility(node, args, ctx)
+        when :included, :class_methods, :extended, :prepended, :class_eval, :instance_eval, :concerning
+          block_ctx = ctx.with(env: {})
+          block_ctx = block_ctx.with(class_methods: true, sclass: true) if name == :class_methods
+          visit(block_body(node), block_ctx)
+        else
+          @facts[:dsl] << {
+            scope: ctx.scope, singleton: ctx.singleton, name: name.to_s, args: args.map { literal(it, ctx) },
+            line: node.location.start_line, end_line: node.location.end_line, block: !node.block.nil?, sclass: ctx.sclass
+          }
+          record_raw_call(name.to_s, [:self], node, ctx)
+          args.each { visit(it, ctx) }
+          visit_call_block(node, ctx.with(method_index: nil))
+        end
+      end
+
+      def visit_self_writer(node, ctx)
+        @facts[:dsl] << {
+          scope: ctx.scope, singleton: true, name: node.name.to_s, args: (node.arguments&.arguments || []).map { literal(it, ctx) },
+          line: node.location.start_line, end_line: node.location.end_line, block: false
+        }
+        visit_children(node, ctx)
+      end
+
+      def visit_visibility(node, args, ctx)
+        if args.empty?
+          @visibility[[ctx.scope, ctx.sclass || false]] = node.name
+          return
+        end
+
+        args.each do |arg|
+          if arg.is_a?(Prism::DefNode)
+            name = visit_def(arg, ctx)
+            apply_visibility(ctx.scope, name.to_s, node.name)
+          else
+            Array(literal(arg, ctx)).each { apply_visibility(ctx.scope, it.to_s, node.name) }
+            visit(arg, ctx)
+          end
+        end
+      end
+
+      def apply_visibility(scope, name, visibility)
+        @facts[:dsl] << { scope:, singleton: true, name: visibility.to_s, args: [name], line: nil, block: false }
+      end
+
+      def visit_spec_group(node, ctx)
+        args = node.arguments&.arguments || []
+        described = const_ref(args.first, ctx) if args.first
+        scope = add_scope(:spec_group, nil, ctx, node, described:)
+        args.each { visit(it, ctx) }
+        visit(block_body(node), ctx.with(scope:, method_index: nil, singleton: false, env: {}))
+      end
+
+      def visit_let(node, ctx)
+        args = node.arguments&.arguments || []
+        name = args.first.is_a?(Prism::SymbolNode) ? args.first.unescaped : "subject"
+        body = node.block.is_a?(Prism::BlockNode) ? node.block.body : nil
+        index = @facts[:methods].size
+        @facts[:methods] << {
+          scope: ctx.scope, name:, singleton: false, line: node.location.start_line, end_line: node.location.end_line,
+          visibility: :public, params: [], returns: nil, let: true
+        }
+        if name != "subject" && node.name.to_s.start_with?("subject")
+          @facts[:methods] << @facts[:methods][index].merge(name: "subject")
+        end
+        body_ctx = ctx.with(env: ctx.env.dup)
+        visit(body, body_ctx)
+        @facts[:methods][index][:returns] = return_type(body, body_ctx)
+      end
+
+      def visit_factory_dsl(node, ctx)
+        args = node.arguments&.arguments || []
+        options = literal(args.last, ctx).is_a?(Hash) ? literal(args.last, ctx) : {}
+        @facts[:factories] << {
+          name: literal(args.first, ctx).to_s, class: options[:class]&.to_s, parent_option: options[:parent]&.to_s,
+          parent: ctx.factory, line: node.location.start_line, scope: ctx.scope,
+          aliases: Array(options[:aliases]).map(&:to_s)
+        }
+        visit(block_body(node), ctx.with(factory: literal(args.first, ctx).to_s))
+      end
+
+      def visit_const_ref(node, ctx)
+        ref = const_ref(node, ctx)
+        if ref
+          @facts[:refs] << { scope: ctx.scope, method: ctx.method_index, const: ref, line: node.location.start_line }
+        else
+          visit_children(node, ctx)
+        end
+      end
+
+      def visit_const_write(node, ctx)
+        name = node.is_a?(Prism::ConstantWriteNode) ? node.name.to_s : const_path(node.target)
+        value = node.value
+        class_like = class_constructor(value)
+        if class_like
+          superclass = class_like == :class_new ? type_of(value.arguments&.arguments&.first, ctx) : nil
+          superclass ||= [:const, { path: class_like == :data ? "Data" : "Struct", scope: ROOT }]
+          scope = add_scope(:class, name, ctx, node, superclass:, struct_members: struct_members(value, ctx))
+          visit(value.arguments, ctx)
+          visit(value.block&.body, ctx.with(scope:, method_index: nil, singleton: true, env: {}))
+        else
+          @facts[:consts] << {
+            scope: ctx.scope, name:, line: node.location.start_line, value: type_of(value, ctx), literal: literal(value, ctx)
+          }
+          visit(value, ctx)
+        end
+      end
+
+      def visit_lvar_write(node, ctx)
+        type = type_of(node.value, ctx)
+        ctx.env[node.name.to_s] = merge_types(ctx.env[node.name.to_s], type, ctx.env.key?(node.name.to_s))
+        visit(node.value, ctx)
+      end
+
+      def visit_ivar_write(node, ctx)
+        type = type_of(node.value, ctx)
+        @facts[:ivars] << { scope: ctx.scope, singleton: ctx.singleton, name: node.name.to_s, value: type }
+        visit(node.value, ctx)
+      end
+
+      def visit_multi_write(node, ctx)
+        node.lefts.each { ctx.env[it.name.to_s] = nil if it.respond_to?(:name) && it.type == :local_variable_target_node }
+        visit(node.value, ctx)
+      end
+
+      def visit_alias(node, ctx)
+        @facts[:dsl] << {
+          scope: ctx.scope, singleton: ctx.singleton, name: "alias_method",
+          args: [literal(node.new_name, ctx), literal(node.old_name, ctx)], line: node.location.start_line, block: false
+        }
+      end
+
+      def visit_super(node, ctx)
+        @facts[:calls] << call_fact("super", [:super], node, ctx)
+        visit_children(node, ctx)
+      end
+
+      def record_call(node, ctx)
+        return if ctx.view && node.receiver.is_a?(Prism::InstanceVariableReadNode) && node.receiver.name == :@output_buffer
+        return if ctx.view && node.name == :freeze && node.receiver.is_a?(Prism::StringNode)
+
+        name = node.name.to_s
+        receiver = node.receiver ? type_of(node.receiver, ctx) : [:self]
+        args = node.arguments&.arguments || []
+        if SEND_METHODS.include?(node.name) && args.first.is_a?(Prism::SymbolNode)
+          record_raw_call(args.first.unescaped, receiver, node, ctx, via: name)
+        elsif node.name == :method && args.first.is_a?(Prism::SymbolNode)
+          record_raw_call(args.first.unescaped, receiver, node, ctx, via: "method")
+        end
+        record_strings(node, args, ctx)
+        class_args = record_class_name_strings(args, ctx)
+        @facts[:calls] << call_fact(name, receiver, node, ctx, args: args.size, safe: node.safe_navigation?,
+                                                               class_arg: class_args.first, columns: column_args(node, args, ctx),
+                                                               policy: policy_args(node, args, ctx))
+      end
+
+      def visit_runner(node, ctx)
+        arg = node.arguments.arguments.first
+        code = if arg.is_a?(Prism::StringNode)
+                 arg.unescaped
+               else
+                 arg.parts.map { it.is_a?(Prism::StringNode) ? it.unescaped : "nil" }.join
+               end
+        padded = ("\n" * (node.location.start_line - 1)) + code
+        visit(Prism.parse(padded).value, ctx)
+        node.arguments.arguments.drop(1).each { visit(it, ctx) }
+      end
+
+      def string_like?(node) = node.is_a?(Prism::StringNode) || node.is_a?(Prism::InterpolatedStringNode)
+
+      def record_class_name_strings(args, ctx)
+        args.filter_map do |arg|
+          next unless arg.is_a?(Prism::StringNode) && arg.unescaped.match?(CLASS_NAME)
+
+          @facts[:refs] << { scope: ctx.scope, method: ctx.method_index, const: { path: arg.unescaped, scope: ROOT }, line: arg.location.start_line, string: true }
+          arg.unescaped
+        end
+      end
+
+      def policy_args(node, args, ctx)
+        return unless node.receiver.nil? && %i[authorize policy policy_scope].include?(node.name) && args.first
+
+        query = args[1].is_a?(Prism::SymbolNode) ? args[1].unescaped : nil
+        { record: type_of(args.first, ctx), query:, action: ctx.method_index && @facts[:methods][ctx.method_index][:name] }
+      end
+
+      def column_args(node, args, _ctx)
+        return unless COLUMN_ARG_METHODS.include?(node.name)
+
+        keys = args.flat_map do |arg|
+          case arg
+          when Prism::SymbolNode then [arg.unescaped]
+          when Prism::KeywordHashNode, Prism::HashNode
+            arg.elements.filter_map { it.key.unescaped if it.is_a?(Prism::AssocNode) && it.key.is_a?(Prism::SymbolNode) }
+          else []
+          end
+        end
+        keys.presence && { keys:, write: READ_ONLY_COLUMN_METHODS.exclude?(node.name) }
+      end
+
+      def record_raw_call(name, receiver, node, ctx, via: nil)
+        @facts[:calls] << call_fact(name, receiver, node, ctx, via:)
+      end
+
+      def record_strings(node, args, ctx) # rubocop:disable Metrics/CyclomaticComplexity -- one branch per node/macro kind
+        first = args.first
+        if first.is_a?(Prism::KeywordHashNode) && %i[render render_to_string].include?(node.name)
+          options = literal(first, ctx)
+          value = options[:partial] || options[:template] || options[:action]
+          return unless value.is_a?(String) || value.is_a?(Symbol)
+
+          kind = options[:partial] ? :render_partial : :render
+          return @facts[:strings] << { kind:, value: value.to_s, scope: ctx.scope, method: ctx.method_index, line: node.location.start_line, singleton: ctx.singleton }
+        end
+        return unless first.is_a?(Prism::StringNode) || first.is_a?(Prism::SymbolNode)
+
+        value = first.unescaped
+        receiver = node.receiver && const_path(node.receiver)
+        kind =
+          if %i[t translate].include?(node.name) && [nil, "I18n"].include?(receiver)
+            :i18n
+          elsif (receiver == "Flipper" && %i[enabled? enable disable [] enable_actor disable_actor].include?(node.name)) ||
+              %i[feature_enabled? flipper_enabled?].include?(node.name)
+            :flag
+          elsif %i[render render_to_string].include?(node.name) && node.receiver.nil?
+            :render
+          elsif %i[redirect_to].include?(node.name)
+            nil
+          elsif node.name.to_s.start_with?("vite_") && node.receiver.nil?
+            :vite
+          end
+        return unless kind
+
+        @facts[:strings] << {
+          kind:, value:, scope: ctx.scope, method: ctx.method_index, line: node.location.start_line, singleton: ctx.singleton
+        }
+      end
+
+      def call_fact(name, receiver, node, ctx, **extra)
+        {
+          name:, receiver:, scope: ctx.scope, method: ctx.method_index, singleton: ctx.singleton,
+          line: node.location.start_line, col: node.location.start_column, **extra.compact
+        }
+      end
+
+      def type_of(node, ctx) # rubocop:disable Metrics/CyclomaticComplexity -- one branch per node/macro kind
+        case node
+        when nil then nil
+        when Prism::SelfNode then [:self]
+        when Prism::ConstantReadNode, Prism::ConstantPathNode
+          ref = const_ref(node, ctx)
+          ref && [:const, ref]
+        when Prism::CallNode then call_type(node, ctx)
+        when Prism::LocalVariableReadNode then ctx.env[node.name.to_s]
+        when Prism::InstanceVariableReadNode then [:ivar, node.name.to_s]
+        when Prism::StringNode, Prism::InterpolatedStringNode, Prism::XStringNode then [:lit, "String"]
+        when Prism::IntegerNode then [:lit, "Integer"]
+        when Prism::FloatNode then [:lit, "Float"]
+        when Prism::ArrayNode then [:lit, "Array"]
+        when Prism::HashNode then [:lit, "Hash"]
+        when Prism::SymbolNode then [:lit, "Symbol"]
+        when Prism::RegularExpressionNode, Prism::InterpolatedRegularExpressionNode then [:lit, "Regexp"]
+        when Prism::RangeNode then [:lit, "Range"]
+        when Prism::ParenthesesNode then node.body.is_a?(Prism::StatementsNode) ? type_of(node.body.body.last, ctx) : nil
+        when Prism::StatementsNode then type_of(node.body.last, ctx)
+        when Prism::OrNode then type_of(node.left, ctx) || type_of(node.right, ctx)
+        when Prism::InstanceVariableOrWriteNode, Prism::LocalVariableOrWriteNode, Prism::LocalVariableWriteNode,
+             Prism::InstanceVariableWriteNode
+          type_of(node.value, ctx)
+        when Prism::BeginNode then type_of(node.statements, ctx)
+        end
+      end
+
+      def call_type(node, ctx)
+        name = node.name
+        args = node.arguments&.arguments || []
+        if node.receiver.nil?
+          return [:factory, literal(args.first, ctx).to_s, name.to_s.end_with?("_list")] if FACTORY_METHODS.include?(name) && args.first.is_a?(Prism::SymbolNode)
+          return [:described] if name == :described_class
+          return [:call, [:self], name.to_s] if args.empty? || %i[raise fail puts p].exclude?(name)
+
+          return nil
+        end
+        if %i[constantize safe_constantize].include?(name) && node.receiver.is_a?(Prism::StringNode) && node.receiver.unescaped.match?(CLASS_NAME)
+          return [:const, { path: node.receiver.unescaped, scope: ROOT }]
+        end
+
+        receiver = type_of(node.receiver, ctx)
+        return nil unless receiver
+        return [:new, receiver] if name == :new
+        return receiver if name == :set && receiver[0] == :const
+        return receiver if SELF_YIELDERS.include?(name) || %i[presence itself freeze dup clone reload lock! tap].include?(name)
+
+        [:call, receiver, name.to_s]
+      end
+
+      def return_type(body, ctx)
+        last = body.is_a?(Prism::StatementsNode) ? body.body.last : body
+        last = last.statements&.body&.last if last.is_a?(Prism::BeginNode)
+        type_of(last, ctx)
+      end
+
+      def merge_types(existing, incoming, defined)
+        return incoming unless defined
+        return existing if incoming.nil? || existing == incoming
+        return incoming if existing.nil?
+
+        [:or, existing, incoming]
+      end
+
+      def add_scope(kind, path, ctx, node, **extra)
+        id = @facts[:scopes].size
+        @facts[:scopes] << {
+          id:, kind:, path:, parent: ctx.scope, line: node.location.start_line, end_line: node.location.end_line, **extra
+        }
+        id
+      end
+
+      def block_body(node) = node.block.is_a?(Prism::BlockNode) ? node.block.body : nil
+
+      def class_body?(ctx)
+        kind = @facts[:scopes][ctx.scope][:kind]
+        %i[class module].include?(kind)
+      end
+
+      def spec_scope?(ctx) = spec_chain?(ctx.scope)
+
+      def spec_chain?(scope)
+        while scope
+          return true if @facts[:scopes][scope][:kind] == :spec_group
+
+          scope = @facts[:scopes][scope][:parent]
+        end
+        false
+      end
+
+      def spec_group?(node, ctx)
+        return false unless node.block.is_a?(Prism::BlockNode) && SPEC_GROUPS.include?(node.name)
+        return const_path(node.receiver) == "RSpec" if node.receiver
+
+        spec_scope?(ctx) || ctx.scope == ROOT
+      end
+
+      def factory_dsl?(node, ctx)
+        node.receiver.nil? && node.name == :factory && !class_body?(ctx) && node.arguments&.arguments&.first.is_a?(Prism::SymbolNode)
+      end
+
+      def current_visibility(ctx, singleton)
+        return :public if singleton && !ctx.sclass
+
+        visibility = @visibility[[ctx.scope, ctx.sclass || false]] || :public
+        visibility == :module_function ? :public : visibility
+      end
+
+      def class_constructor(node)
+        return unless node.is_a?(Prism::CallNode) && node.receiver
+
+        receiver = const_path(node.receiver)
+        return :struct if receiver == "Struct" && node.name == :new
+        return :class_new if receiver == "Class" && node.name == :new
+        return :data if receiver == "Data" && node.name == :define
+
+        nil
+      end
+
+      def struct_members(node, ctx) = (node.arguments&.arguments || []).filter_map { literal(it, ctx) if it.is_a?(Prism::SymbolNode) }.map(&:to_s)
+
+      def const_ref(node, ctx)
+        path = const_path(node)
+        path && { path:, scope: ctx.scope }
+      end
+
+      def const_path(node)
+        case node
+        when Prism::ConstantReadNode then node.name.to_s
+        when Prism::ConstantPathNode
+          return "::#{node.name}" if node.parent.nil?
+
+          parent = const_path(node.parent)
+          parent && "#{parent}::#{node.name}"
+        end
+      end
+
+      def literal(node, ctx)
+        case node
+        when Prism::SymbolNode then node.unescaped.to_sym
+        when Prism::StringNode then node.unescaped
+        when Prism::IntegerNode, Prism::FloatNode then node.value
+        when Prism::TrueNode then true
+        when Prism::FalseNode then false
+        when Prism::NilNode then nil
+        when Prism::ArrayNode then node.elements.map { literal(it, ctx) }
+        when Prism::KeywordHashNode, Prism::HashNode
+          node.elements.each_with_object({}) do |element, hash|
+            next unless element.is_a?(Prism::AssocNode)
+
+            key = literal(element.key, ctx)
+            hash[key.is_a?(String) ? key.to_sym : key] = literal(element.value, ctx)
+          end
+        when Prism::ConstantReadNode, Prism::ConstantPathNode then { const: const_ref(node, ctx) }
+        when Prism::LambdaNode then :__lambda__
+        when Prism::CallNode
+          node.receiver.nil? && node.arguments.nil? ? { call: node.name.to_s } : :__expr__
+        else :__expr__
+        end
+      end
+
+      def param_env(params)
+        param_names(params).index_with { |name| [:named, name] }
+      end
+
+      def param_names(params)
+        return [] unless params
+
+        names = params.requireds.filter_map { it.respond_to?(:name) ? it.name.to_s : nil }
+        names += params.optionals.map { it.name.to_s }
+        names += params.keywords.map { it.name.to_s }
+        names << params.rest.name.to_s if params.rest.respond_to?(:name) && params.rest.name
+        names
+      end
+
+      def block_param_names(block)
+        params = block.parameters
+        params = params.parameters if params.is_a?(Prism::BlockParametersNode)
+        return [] unless params.is_a?(Prism::ParametersNode)
+
+        params.requireds.flat_map do |param|
+          case param
+          when Prism::MultiTargetNode then param.lefts.filter_map { it.respond_to?(:name) ? it.name.to_s : nil }
+          else param.respond_to?(:name) ? [param.name.to_s] : []
+          end
+        end
+      end
+    end
+  end
+end

@@ -1,0 +1,595 @@
+# frozen_string_literal: true
+
+require_relative "program"
+require_relative "rails_dsl"
+require_relative "types"
+require_relative "core_methods"
+
+module Codegraph
+  module Ruby
+    # Emits the Ruby half of the graph from per-file facts: declarations, hierarchy, generated Rails
+    # methods, schema, routes, constant references and type-resolved call edges. Calls that can't be
+    # bound to a definition land in graph unresolved index (name → sites) instead of edges.
+    class Linker
+      DISPATCH = {
+        %w[AbstractService call] => "perform_service"
+      }.freeze
+      JOB_METHODS = %w[perform_async perform_in perform_at perform_bulk perform_later perform_now perform_inline].freeze
+      MAILER_ROOTS = %w[ActionMailer::Base ApplicationMailer].freeze
+      CONTROLLER_ROOTS = %w[ActionController::Base ApplicationController ActionController::API].freeze
+      LAMBDA_DSL = %w[scope define_method define_singleton_method].freeze
+      DIRTY_SUFFIX = /\A(?:saved_change_to_|will_save_change_to_|restore_|clear_)?(.+?)(?:_changed\?|_was|_before_last_save|_in_database|_previously_changed\?|_previously_was|_change|_previous_change|_change_to_be_saved|_before_type_cast|_came_from_user\?|_will_change!|\?)?\z/
+
+      def initialize(facts_by_file, graph:, schema:, routes:, views: nil)
+        @facts = facts_by_file
+        @graph = graph
+        @schema = schema
+        @routes = routes
+        @views = views
+        @view_contexts = {}
+        @unresolved = {}
+        @pending_strings = []
+      end
+
+      attr_reader :program, :dsl, :unresolved, :pending_strings
+
+      def link
+        @program = Program.new(@facts)
+        @dsl = RailsDsl.new(@program, schema_tables: @schema.tables, schema_file: @schema.file).apply
+        @factories = build_factories
+        @types = Types.new(@program, @dsl, factories: @factories)
+        build_view_contexts
+        emit_declarations
+        emit_methods
+        emit_hierarchy
+        emit_schema
+        emit_dsl_edges
+        emit_routes
+        emit_factories
+        @facts.each { |file, facts| emit_file(file, facts) }
+        emit_templates
+        emit_pending_strings
+        @graph.unresolved.merge!(@unresolved)
+        self
+      end
+
+      def caller_id(file, scope_id, method_index, line: nil)
+        facts = @facts[file]
+        method = method_index && facts[:methods][method_index]
+        return spec_id(file) if method&.dig(:let)
+        return method_node_id(file, method) if method
+
+        scope = @program.scope(file, scope_id)
+        return view_id(file) if @view_contexts.key?(file)
+        return spec_id(file) if in_spec?(file, scope_id)
+        return lambda_owner(file, scope_id, line) || "rb:#{scope.qname}" if scope && %i[class module].include?(scope.kind)
+
+        file_id(file)
+      end
+
+      private
+      def emit_declarations
+        @program.decls.each_value do |decl|
+          id = "rb:#{decl.qname}"
+          decl.scopes.each do |scope|
+            @graph.add_node(id, kind: decl.kind, name: decl.qname, lang: :ruby, file: scope.file, line: scope.fact[:line], end_line: scope.fact[:end_line])
+          end
+          node = @graph.node(id)
+          node[:props][:superclass] = decl.superclass if decl.superclass
+          node[:props][:ancestors] = @program.ancestors(decl.qname).drop(1)
+          node[:props][:table] = @dsl.table_for(decl.qname) if decl.kind == :class && @dsl.model?(decl.qname)
+          node[:props][:concern] = true if @program.concern?(decl.qname)
+          parent = decl.qname.rpartition("::").first
+          @graph.add_edge("rb:#{parent}", id, :contains) if !parent.empty? && @program.decls.key?(parent)
+        end
+        @program.consts.each_value do |const|
+          id = "rb:#{const[:qname]}"
+          next if @graph.node?(id)
+
+          @graph.add_node(id, kind: :constant, name: const[:qname], lang: :ruby, file: const[:file], line: const[:line], value: const[:literal].is_a?(Symbol) ? nil : const[:literal])
+          owner = const[:qname].rpartition("::").first
+          @graph.add_edge("rb:#{owner}", id, :contains) unless owner.empty?
+        end
+      end
+
+      def emit_methods
+        @program.methods.each do |owner, sides|
+          sides.each do |side, methods|
+            methods.each_value do |method|
+              id = @program.method_id(owner, side, method[:name])
+              @graph.add_node(
+                id, kind: :method, name: method[:name], lang: :ruby, file: method[:file], line: method[:line],
+                    end_line: method[:end_line], owner:, singleton: side == :singleton, visibility: method[:visibility],
+                    params: method[:params], generated_by: method[:generated_by], column: method[:column],
+                    returns: describe_type(method)
+              )
+              @graph.add_edge("rb:#{owner}", id, :contains) unless owner == "Object"
+              emit_method_relations(owner, side, method, id)
+            end
+          end
+        end
+      end
+
+      def emit_method_relations(owner, side, method, id)
+        if method[:alias_of]
+          target = @program.lookup(owner, method[:alias_of], singleton: side == :singleton)
+          @graph.add_edge(id, @program.method_id(target[:owner], target[:side], target[:name]), :alias_of, file: method[:file], line: method[:line]) if target
+        end
+        if method[:delegate_to]
+          target = delegate_target(owner, method)
+          @graph.add_edge(id, target, :delegates_to, file: method[:file], line: method[:line], via: method[:delegate_to]) if target
+        end
+        @graph.add_edge(id, "db:#{method[:column]}", :maps_to_column) if method[:column]
+        return if method[:generated_by] || (side == :singleton && method[:name] == "new")
+
+        overridden = @program.lookup(owner, method[:name], singleton: side == :singleton, after: [owner, side])
+        return unless overridden && overridden[:owner] != owner
+
+        @graph.add_edge(id, @program.method_id(overridden[:owner], overridden[:side], overridden[:name]), :overrides, file: method[:file], line: method[:line])
+      end
+
+      def delegate_target(owner, method)
+        receiver, = @types.delegate_receiver(method.merge(owner:))
+        bound = bind(receiver, method[:delegate_method])
+        bound && @program.method_id(bound[:owner], bound[:side], bound[:name])
+      end
+
+      def emit_hierarchy
+        @program.decls.each_value do |decl|
+          id = "rb:#{decl.qname}"
+          if decl.superclass
+            scope = decl.scopes.find { it.fact[:superclass] } || decl.scopes.first
+            @graph.add_edge(id, ensure_const_node(decl.superclass), :inherits, file: scope.file, line: scope.fact[:line])
+          end
+          decl.mixins.each do |mixin|
+            type = { include: :includes, extend: :extends, prepend: :prepends }[mixin[:kind]]
+            @graph.add_edge(id, ensure_const_node(mixin[:qname]), type, file: mixin[:file], line: mixin[:line])
+          end
+        end
+      end
+
+      def emit_schema
+        @schema.tables.each_value do |table|
+          table_id = "db:#{table.name}"
+          @graph.add_node(table_id, kind: :table, name: table.name, lang: :sql, file: @schema.file, line: table.line)
+          table.columns.each do |column|
+            column_id = "db:#{table.name}.#{column.name}"
+            @graph.add_node(column_id, kind: :column, name: "#{table.name}.#{column.name}", lang: :sql, file: @schema.file, line: column.line, type: column.type, null: column.null)
+            @graph.add_edge(table_id, column_id, :contains)
+          end
+        end
+        @dsl.models.each do |qname, table|
+          @graph.add_edge("rb:#{qname}", "db:#{table}", :backed_by) if table && @schema.tables.key?(table)
+        end
+      end
+
+      def emit_dsl_edges
+        @dsl.edges.each do |owner, target, type, fact, props|
+          from = "rb:#{owner}"
+          case target
+          in [:method, name]
+            method = @program.lookup(owner, name, singleton: false) || @program.lookup(owner, name, singleton: true)
+            if method
+              @graph.add_edge(from, @program.method_id(method[:owner], method[:side], method[:name]), type, file: fact[:file], line: fact[:line], **props)
+            else
+              add_unresolved(name, from, fact[:file], fact[:line], owner)
+            end
+          else
+            @graph.add_edge(from, "rb:#{target}", type, file: fact[:file], line: fact[:line], **props)
+          end
+        end
+      end
+
+      def emit_routes
+        @route_helpers = {}
+        @routes.each do |route|
+          id = "route:#{route[:verb]} #{route[:path]}"
+          @graph.add_node(id, kind: :route, name: "#{route[:verb]} #{route[:path]}", lang: :ruby, file: route[:file], line: route[:line],
+                              verb: route[:verb], path: route[:path], helper: route[:helper], controller: route[:controller],
+                              action: route[:action], mount: route[:mount])
+          @route_helpers[route[:helper]] ||= id if route[:helper]
+          next unless route[:controller] && route[:action]
+
+          controller = "#{route[:controller].camelize}Controller"
+          method = @program.lookup(controller, route[:action], singleton: false)
+          target = method ? @program.method_id(method[:owner], method[:side], method[:name]) : "rb:#{controller}##{route[:action]}"
+          ensure_external(target, route[:action]) unless method
+          @graph.add_edge(id, target, :routes_to, file: route[:file], line: route[:line])
+        end
+      end
+
+      def emit_factories
+        @factory_facts.each do |fact|
+          id = "factory:#{fact[:name]}"
+          @graph.add_node(id, kind: :factory, name: fact[:name], lang: :ruby, file: fact[:file], line: fact[:line], aliases: fact[:aliases].presence)
+          qname = @factories[fact[:name]]
+          @graph.add_edge(id, "rb:#{qname}", :builds, file: fact[:file], line: fact[:line]) if qname
+        end
+      end
+
+      def emit_file(file, facts)
+        @graph.add_node(file_id(file), kind: :file, name: file, lang: :ruby, file:, line: 1)
+        emit_spec(file, facts) if spec_file?(file, facts)
+        @current_lets = nil
+        facts[:refs].each { emit_ref(file, it) }
+        facts[:calls].each { emit_call(file, facts, it) }
+        facts[:strings].each { emit_string(file, it) }
+      end
+
+      def emit_spec(file, facts)
+        @graph.add_node(spec_id(file), kind: :spec, name: file, lang: :ruby, file:, line: 1)
+        facts[:scopes].each do |scope|
+          next unless scope[:kind] == :spec_group && scope[:described]
+
+          qname, known = @program.resolve_const(scope[:described][:path], file, scope[:described][:scope])
+          @graph.add_edge(spec_id(file), "rb:#{qname}", :tests, file:, line: scope[:line]) if known
+        end
+      end
+
+      def emit_ref(file, ref)
+        qname, known = @program.resolve_const(ref[:const][:path], file, ref[:const][:scope])
+        return if ref[:string] && !(known && @program.decls.key?(qname))
+
+        @graph.add_edge(caller_id(file, ref[:scope], ref[:method], line: ref[:line]), ensure_const_node(qname), :references, file:, line: ref[:line], via: ref[:string] ? "string" : nil)
+      end
+
+      def emit_call(file, facts, call) # rubocop:disable Metrics/CyclomaticComplexity -- one branch per node/macro kind
+        from = caller_id(file, call[:scope], call[:method], line: call[:line])
+        ctx = context_for(file, facts, call)
+        name = call[:name]
+        if call[:receiver] == [:super]
+          return emit_super(file, facts, call, from)
+        end
+
+        return if call[:receiver] == [:self] && ctx.lets&.call(name)
+
+        type, confidence = @types.resolve(call[:receiver], ctx)
+        emit_columns(from, type, call, file) if call[:columns]
+        emit_policy(from, call, ctx, file) if call[:policy]
+        emit_string_dispatch(from, call, file) if call[:class_arg] && JOB_METHODS.include?(name)
+        method = bind(type, name)
+        method ||= ctx.controller && call[:receiver] == [:self] && @program.lookup(ctx.controller, name, singleton: false)
+        type = nil if type == [:instance, "Object"] && ctx.lets
+        if method
+          to = @program.method_id(method[:owner], method[:side], method[:name])
+          @graph.add_edge(from, to, :calls, file:, line: call[:line], confidence:, via: call[:via], receiver: type&.dig(1))
+          emit_dispatch(from, type, method, file, call, confidence)
+        elsif type&.first == :singleton && JOB_METHODS.include?(name) && (perform = @program.lookup(type[1], "perform", singleton: false))
+          @graph.add_edge(from, @program.method_id(perform[:owner], perform[:side], perform[:name]), :dispatches, file:, line: call[:line], confidence:, via: name, receiver: type[1])
+        elsif type && name == "new"
+          @graph.add_edge(from, ensure_const_node(type[1]), :instantiates, file:, line: call[:line], confidence:)
+        elsif (route = route_helper(name, call))
+          @graph.add_edge(from, route, :uses_route, file:, line: call[:line])
+        elsif type.nil? && (unique = unique_method(name))
+          @graph.add_edge(from, unique, :calls, file:, line: call[:line], confidence: :heuristic, via: "unique_name")
+        elsif (mailer_action = mailer_dispatch(type, name))
+          @graph.add_edge(from, mailer_action, :calls, file:, line: call[:line], confidence:, via: "mailer")
+        else
+          add_unresolved(name, from, file, call[:line], type && type[1], confidence)
+        end
+      end
+
+      def emit_policy(from, call, ctx, file)
+        record, = @types.resolve(call[:policy][:record], ctx)
+        return unless record && %i[instance singleton relation].include?(record[0])
+
+        policy = @program.ancestors(record[1]).map { "#{it}Policy" }.find { @program.decls.key?(it) }
+        return unless policy
+
+        target =
+          if call[:name] == "policy_scope"
+            @program.lookup("#{policy}::Scope", "resolve", singleton: false)
+          elsif call[:name] == "authorize"
+            query = call[:policy][:query] || "#{call[:policy][:action]}?"
+            @program.lookup(policy, query, singleton: false)
+          end
+        @graph.add_edge(from, "rb:#{policy}", :references, file:, line: call[:line], via: call[:name])
+        @graph.add_edge(from, @program.method_id(target[:owner], target[:side], target[:name]), :calls, file:, line: call[:line], confidence: :inferred, via: call[:name]) if target
+      end
+
+      def emit_columns(from, type, call, file)
+        return unless type && %i[instance singleton relation].include?(type[0])
+
+        table = @dsl.table_for(type[1])
+        columns = table && @schema.tables[table]&.columns&.map(&:name)
+        return unless columns
+
+        edge_type = call[:columns][:write] ? :writes_column : :reads_column
+        call[:columns][:keys].each do |key|
+          column = [key, "#{key}_id"].find { columns.include?(it) }
+          @graph.add_edge(from, "db:#{table}.#{column}", edge_type, file:, line: call[:line], via: call[:name]) if column
+        end
+      end
+
+      def emit_string_dispatch(from, call, file)
+        qname, known = @program.resolve_const(call[:class_arg], file, 0)
+        target = known && (@program.lookup(qname, "perform_service", singleton: false) || @program.lookup(qname, "call", singleton: true))
+        return unless target
+
+        @graph.add_edge(from, @program.method_id(target[:owner], target[:side], target[:name]), :dispatches, file:, line: call[:line], confidence: :inferred, via: "#{call[:name]}(string)")
+      end
+
+      def emit_super(file, facts, call, from)
+        method = call[:method] && facts[:methods][call[:method]]
+        return unless method && !method[:let]
+
+        owner = @program.owner_of(file, method[:scope])
+        side = method[:singleton] ? :singleton : :instance
+        target = @program.lookup(owner, method[:name], singleton: method[:singleton], after: [owner, side])
+        return unless target
+
+        @graph.add_edge(from, @program.method_id(target[:owner], target[:side], target[:name]), :super, file:, line: call[:line])
+      end
+
+      def emit_dispatch(from, type, method, file, call, confidence)
+        return unless type && type[0] == :singleton
+
+        receiver = type[1]
+        target_name = DISPATCH[[method[:owner], method[:name]]]
+        target_name ||= "perform" if JOB_METHODS.include?(method[:name]) || JOB_METHODS.include?(call[:name])
+        return unless target_name
+
+        target = @program.lookup(receiver, target_name, singleton: false)
+        return unless target
+
+        @graph.add_edge(from, @program.method_id(target[:owner], target[:side], target[:name]), :dispatches, file:, line: call[:line], confidence:, via: method[:name], receiver:)
+      end
+
+      def emit_string(file, string)
+        from = caller_id(file, string[:scope], string[:method], line: string[:line])
+        case string[:kind]
+        when :i18n
+          key = string[:value].to_s
+          return if key.start_with?(".") && !@view_contexts.key?(file)
+
+          key = "#{@view_contexts[file][:i18n_prefix]}#{key}" if key.start_with?(".") && @view_contexts[file]
+          id = "i18n:#{key}"
+          @graph.add_node(id, kind: :i18n_key, name: key, lang: :yaml) unless @graph.node?(id)
+          @graph.add_edge(from, id, :translates, file:, line: string[:line])
+        when :flag
+          id = "flag:#{string[:value]}"
+          @graph.add_node(id, kind: :flag, name: string[:value].to_s, lang: :ruby) unless @graph.node?(id)
+          @graph.add_edge(from, id, :uses_flag, file:, line: string[:line])
+        when :render, :render_partial, :vite
+          @pending_strings << string.merge(file:, from:)
+        end
+      end
+
+      def build_view_contexts
+        return unless @views
+
+        controllers = @program.decls.keys.select { it.end_with?("Controller", "Mailer") }
+        @facts.each_key do |file|
+          @view_contexts[file] = @views.context(file, controllers) if file.start_with?("app/views/")
+        end
+      end
+
+      def emit_templates
+        return unless @views
+
+        @view_contexts.each_key { |file| @graph.add_node(view_id(file), kind: :view, name: @views.logical_path(file), lang: :erb, file:, line: 1) }
+        @program.decls.each_key do |qname|
+          next unless qname.end_with?("Controller", "Mailer") && @program.class?(qname)
+
+          base = qname.delete_suffix("Controller").underscore
+          base = qname.underscore if qname.end_with?("Mailer")
+          @program.methods.dig(qname, :instance)&.each_value do |method|
+            next if method[:visibility] != :public || method[:generated_by]
+
+            template = @views.template_for("#{base}/#{method[:name]}")
+            next unless template
+
+            @graph.add_node(view_id(template), kind: :view, name: @views.logical_path(template), lang: :erb, file: template, line: 1)
+            @graph.add_edge(@program.method_id(qname, :instance, method[:name]), view_id(template), :renders, file: method[:file], line: method[:line], implicit: true)
+          end
+        end
+      end
+
+      def emit_pending_strings
+        @pending_strings.each do |string|
+          target =
+            case string[:kind]
+            when :vite
+              pack = @views&.pack_for(string[:value])
+              pack && "js:#{pack}"
+            when :render_partial
+              @views&.partial_for(string[:value], string[:file])&.then { view_id(it) }
+            when :render
+              render_target(string)
+            end
+          next unless target
+
+          type = string[:kind] == :vite ? :mounts : :renders
+          @graph.add_node(target, kind: :view, name: @views.logical_path(target.delete_prefix("view:")), lang: :erb, file: target.delete_prefix("view:"), line: 1) if target.start_with?("view:") && !@graph.node?(target)
+          @graph.add_edge(string[:from], target, type, file: string[:file], line: string[:line])
+        end
+      end
+
+      def render_target(string)
+        return unless @views
+
+        value = string[:value]
+        if @view_contexts.key?(string[:file])
+          @views.partial_for(value, string[:file])&.then { view_id(it) }
+        else
+          owner = @program.owner_of(string[:file], string[:scope])
+          logical = value.include?("/") ? value : "#{owner.delete_suffix('Controller').underscore}/#{value}"
+          @views.template_for(logical)&.then { view_id(it) }
+        end
+      end
+
+      def bind(type, name)
+        case type
+        in [:instance, qname] then @program.lookup(qname, name, singleton: false) || dirty_column(qname, name)
+        in [:singleton | :relation, qname] then @program.lookup(qname, name, singleton: true)
+        else nil
+        end
+      end
+
+      def dirty_column(qname, name)
+        return unless @dsl.model?(qname)
+
+        match = name.match(DIRTY_SUFFIX)
+        column = match && (match[1] || match[2])
+        return if column.nil? || column == name
+
+        method = @program.lookup(qname, column, singleton: false)
+        method if method&.dig(:generated_by) == :column
+      end
+
+      def mailer_dispatch(type, name)
+        return unless type&.first == :singleton && @program.ancestors(type[1]).any? { MAILER_ROOTS.include?(it) }
+
+        method = @program.lookup(type[1], name, singleton: false)
+        method && @program.method_id(method[:owner], method[:side], method[:name])
+      end
+
+      def route_helper(name, call)
+        match = name.match(/\A(.+)_(?:path|url)\z/)
+        return unless match
+
+        receiver = call[:receiver]
+        helpers = receiver.is_a?(Array) && receiver[0] == :call && %w[url_helpers helpers].include?(receiver[2])
+        return unless receiver == [:self] || helpers
+
+        @route_helpers[match[1]]
+      end
+
+      def context_for(file, facts, call)
+        owner = @view_contexts.key?(file) ? @view_contexts[file][:owner] : @program.owner_of(file, call[:scope])
+        Types::Ctx.new(
+          file:, scope: call[:scope], owner:, singleton: @view_contexts.key?(file) ? false : call[:singleton],
+          controller: @view_contexts.dig(file, :controller),
+          **scope_context(file, facts, call[:scope])
+        )
+      end
+
+      def scope_context(file, facts, scope_id)
+        (@scope_context ||= {})[[file, scope_id]] ||= { described: described_for(file, facts, scope_id), lets: lets_for(file, facts, scope_id) }
+      end
+
+      def described_for(file, facts, scope_id)
+        while scope_id
+          scope = facts[:scopes][scope_id]
+          if scope[:kind] == :spec_group && scope[:described]
+            qname, known = @program.resolve_const(scope[:described][:path], file, scope[:described][:scope])
+            return qname if known
+          end
+          scope_id = scope[:parent]
+        end
+        nil
+      end
+
+      def lets_for(file, facts, scope_id)
+        return unless in_spec?(file, scope_id)
+
+        @let_index ||= {}
+        index = @let_index[file] ||= facts[:methods].select { it[:let] }.group_by { it[:scope] }
+        lambda do |name|
+          current = scope_id
+          while current
+            found = index[current]&.reverse&.find { it[:name] == name }
+            return found if found
+
+            current = facts[:scopes][current][:parent]
+          end
+          nil
+        end
+      end
+
+      def lambda_owner(file, scope_id, line)
+        return unless line
+
+        @lambda_index ||= {}
+        index = @lambda_index[file] ||= @facts[file][:dsl].select { LAMBDA_DSL.include?(it[:name]) && it[:end_line] && it[:args].first.is_a?(Symbol) }
+        dsl = index.find { it[:scope] == scope_id && it[:line] < line && line <= it[:end_line] }
+        return unless dsl
+
+        owner = @program.owner_of(file, scope_id)
+        side = dsl[:name] == "define_method" && !dsl[:sclass] ? :instance : :singleton
+        @program.method_id(owner, side, dsl[:args].first.to_s)
+      end
+
+      def build_factories
+        @factory_facts = @facts.flat_map { |file, facts| facts[:factories].map { it.merge(file:) } }
+        by_name = @factory_facts.index_by { it[:name] }
+        resolve = lambda do |fact, depth = 0|
+          return nil if depth > 5
+
+          if fact[:class]
+            qname, known = @program.resolve_const(fact[:class], fact[:file], fact[:scope])
+            known ? qname : nil
+          elsif (parent = by_name[fact[:parent_option] || fact[:parent]])
+            resolve.call(parent, depth + 1)
+          else
+            qname, known = @program.resolve_const(fact[:name].camelize, fact[:file], fact[:scope])
+            known ? qname : nil
+          end
+        end
+        @factory_facts.each_with_object({}) do |fact, table|
+          qname = resolve.call(fact)
+          next unless qname
+
+          table[fact[:name]] ||= qname
+          fact[:aliases].each { table[it] ||= qname }
+        end
+      end
+
+      def unique_method(name)
+        @unique_methods ||= begin
+          defined = {}
+          @program.methods.each do |owner, sides|
+            sides.each do |side, methods|
+              methods.each_value { |m| (defined[m[:name]] ||= []) << @program.method_id(owner, side, m[:name]) }
+            end
+          end
+          defined.select { |key, ids| ids.size == 1 && CoreMethods.exclude?(key) }.transform_values(&:first)
+        end
+        @unique_methods[name]
+      end
+
+      def add_unresolved(name, from, file, line, receiver = nil, confidence = nil)
+        (@unresolved[name] ||= []) << [from, file, line, receiver, confidence]
+      end
+
+      def ensure_const_node(qname)
+        id = "rb:#{qname}"
+        @graph.add_node(id, kind: :external, name: qname, lang: :ruby) unless @graph.node?(id)
+        id
+      end
+
+      def ensure_external(id, name)
+        @graph.add_node(id, kind: :external, name:, lang: :ruby) unless @graph.node?(id)
+      end
+
+      def describe_type(method)
+        return unless method[:rtype]
+
+        method[:rtype].then { |kind, qname| kind == :relation ? "#{qname}::ActiveRecord_Relation" : qname }
+      end
+
+      def method_node_id(file, method)
+        owner = @view_contexts.key?(file) ? @view_contexts[file][:owner] : @program.owner_of(file, method[:scope])
+        @program.method_id(owner, method[:singleton] ? :singleton : :instance, method[:name])
+      end
+
+      def in_spec?(file, scope_id)
+        scopes = @facts[file][:scopes]
+        while scope_id
+          return true if scopes[scope_id][:kind] == :spec_group
+
+          scope_id = scopes[scope_id][:parent]
+        end
+        false
+      end
+
+      def spec_file?(file, facts) = file.end_with?("_spec.rb") || facts[:scopes].any? { it[:kind] == :spec_group }
+
+      def spec_id(file) = "spec:#{file}"
+
+      def view_id(file) = "view:#{file}"
+
+      def file_id(file) = "file:#{file}"
+    end
+  end
+end

@@ -1,0 +1,26 @@
+#!/usr/bin/env ruby
+# frozen_string_literal: true
+
+ENV["BUNDLE_GEMFILE"] ||= File.expand_path("../Gemfile", __dir__)
+require "bundler/setup"
+$LOAD_PATH.unshift(File.expand_path("../lib", __dir__))
+require "codegraph/mcp_server"
+
+root = File.expand_path(ENV.fetch("CODEGRAPH_ROOT", Dir.pwd))
+command, *args = ARGV
+case command
+when "mcp" then Codegraph::McpServer.new(root:).run
+when "index" then Codegraph::Indexer.new(root:).build
+when "stats" then puts Codegraph::Query.new(Codegraph::Indexer.new(root:).load_or_build).stats
+when "query"
+  tool, *pairs = args
+  arguments = pairs.to_h do |pair|
+    key, value = pair.split("=", 2)
+    [key.to_sym, value.include?(",") ? value.split(",") : value]
+  end
+  arguments.transform_values! { |value| { "true" => true, "false" => false }.fetch(value, value.to_s.match?(/\A\d+\z/) ? value.to_i : value) }
+  puts Codegraph::Query.new(Codegraph::Indexer.new(root:).load_or_build).public_send(tool, **arguments)
+else
+  warn "usage: codegraph index | stats | mcp | query <tool> key=value…  (indexes $CODEGRAPH_ROOT or the current directory)"
+  exit 1
+end

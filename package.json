@@ -1,0 +1,11 @@
+{
+  "name": "codegraph",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@babel/parser": "^7.27.3",
+    "@babel/traverse": "^7.27.3",
+    "@babel/types": "^7.27.3",
+    "@vue/compiler-sfc": "^2.7.16"
+  }
+}

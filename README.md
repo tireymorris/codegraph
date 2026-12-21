@@ -1,0 +1,90 @@
+# codegraph
+
+Semantic graph of a Rails + Vue 2 codebase (Ruby/Rails + JS/Vue), served read-only over MCP. Built against TravelJoy, so some conventions (`AbstractService#perform_service`, `joy_fetch`, `tj_routes`) are baked in.
+
+## Setup
+
+Requires Ruby 3.4 and Node 24.
+
+```
+bundle install
+npm install
+```
+
+## Usage
+
+Run from the target app's root, or set `CODEGRAPH_ROOT`:
+
+```
+exe/codegraph index          # build/refresh the graph (incremental; cache in <root>/tmp/codegraph)
+exe/codegraph stats
+exe/codegraph mcp            # stdio MCP server
+exe/codegraph query <tool> key=value…
+```
+
+Register with Claude Code (from the target app's root): `claude mcp add codegraph -- /path/to/codegraph/exe/codegraph mcp`
+
+The server loads `tmp/codegraph/graph.bin` (~2s) and rebuilds (~20s; per-file facts are cached by content) when a watched file changes.
+
+## Tools
+
+| tool                | answers                                                                                                                  |
+| ------------------- | ------------------------------------------------------------------------------------------------------------------------ |
+| `search`            | find nodes by name/id fragment, optional `kind`                                                                          |
+| `describe`          | locations, props, ancestors (MRO), edge counts                                                                           |
+| `references`        | who uses X (callers, routes, renders, importers…) with confidence; `include_name_only` adds untyped same-name call sites |
+| `outgoing`          | what X uses                                                                                                              |
+| `hierarchy`         | ancestors / descendants / includers                                                                                      |
+| `members`           | methods incl. Rails-generated ones (associations, columns, scopes, enums, delegates); `inherited`                        |
+| `traverse`          | BFS along chosen edge types, in or out                                                                                   |
+| `path`              | shortest path between two nodes                                                                                          |
+| `impact`            | transitive dependents grouped by kind (specs, routes, views, components…)                                                |
+| `unused`            | dead-code candidates, unreferenced vs name-matched only                                                                  |
+| `outline`           | definitions in a file                                                                                                    |
+| `stats` / `reindex` |                                                                                                                          |
+
+Call confidence: `exact` (self, constants, `new`), `inferred` (flow, return types, associations, factories, lets), `heuristic` (Rails naming — a `proposal` param/ivar/method is a `Proposal` — or a method name defined exactly once in the repo).
+
+## Model
+
+Node: `{ id:, kind:, name:, lang:, locations: [{ file:, line:, end_line: }], props: {} }`
+Edge: `{ from:, to:, type:, file:, line:, props: {} }` — `file`/`line` are the site of the edge.
+
+### Node ids and kinds
+
+| kind                                                                       | id                                                                  | notes                                                                                                |
+| -------------------------------------------------------------------------- | ------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------- |
+| `module`, `class`                                                          | `rb:Foo::Bar`                                                       | reopened classes share one node with many locations                                                  |
+| `method`                                                                   | `rb:Foo#bar` (instance), `rb:Foo.bar` (singleton)                   | `props.generated_by` for DSL-generated methods (association, column, scope, enum, attr, delegate, …) |
+| `constant`                                                                 | `rb:Foo::BAR`                                                       |                                                                                                      |
+| `external`                                                                 | `rb:ActiveRecord::Base`, `rb:ActiveRecord::Base.where`              | referenced but not defined in the repo                                                               |
+| `table`, `column`                                                          | `db:proposals`, `db:proposals.title`                                | from `db/schema.rb`                                                                                  |
+| `route`                                                                    | `route:GET /trips/:id(.:format)`                                    | `props.helper`, `props.controller`, `props.action`                                                   |
+| `view`                                                                     | `view:app/views/trips/show.html.erb`                                | ERB templates and partials                                                                           |
+| `factory`                                                                  | `factory:proposal`                                                  | FactoryBot                                                                                           |
+| `flag`                                                                     | `flag:magic_embed`                                                  | Flipper                                                                                              |
+| `i18n_key`                                                                 | `i18n:trips.show.title`                                             |                                                                                                      |
+| `spec`                                                                     | `spec:spec/models/trip_spec.rb`                                     | RSpec files                                                                                          |
+| `js_module`                                                                | `js:app/javascript/shared/plugins/joy_fetch.js`                     | `.js`, `.ts`, `.vue` (script part)                                                                   |
+| `js_function`, `js_class`, `js_variable`                                   | `js:<path>#<name>` (top-level), `js:<path>#<outer>.<name>` (nested) |                                                                                                      |
+| `vue_component`                                                            | `vue:<path>`                                                        | `props.props`, `props.emits`                                                                         |
+| `vuex_module`, `vuex_state`, `vuex_getter`, `vuex_mutation`, `vuex_action` | `vuex:<namespace>/<name>`                                           |                                                                                                      |
+| `package`                                                                  | `pkg:<npm name>`                                                    | bare imports                                                                                         |
+
+### Edge types
+
+Structure: `contains` (parent → child declaration), `inherits`, `includes`, `extends`, `prepends`, `overrides`, `alias_of`.
+
+Ruby semantics: `calls` (`props.confidence`: `exact` | `inferred`), `calls_unresolved` (to `name:<method>`, `props.receiver` = inferred type or nil), `references` (constants), `instantiates`, `super`, `callback` (before_action/before_save/validate … → method), `association` (model → model, `props.macro`), `delegates_to`, `dispatches` (template-method hops like `Service.call` → `#perform_service`, `perform_async` → `#perform`), `enqueues`, `reads_column`/`backed_by` (model → table), `routes_to` (route → controller action), `uses_route` (`*_path`/`*_url` → route), `renders` (action/view → view, view → partial), `uses_flag`, `translates`, `tests` (spec → subject), `builds` (factory → class).
+
+JS/Vue semantics: `imports` (module → module/package, `props.names`), `exports`, `references` (identifier → resolved binding), `calls`, `renders` (component → child component, `props.props` passed), `emits` (component → event name node `vue_event:<name>`), `listens` (parent → child, `props.event`, `props.handler`), `dispatches`/`commits`/`maps_getter` (→ vuex nodes), `fetches` (JS call site → route, via `joy_fetch` / `fetch` URL patterns), `mounts` (view → pack module via `vite_javascript_tag`).
+
+### JS/Vue specifics
+
+`js/extract.mjs` emits file-local facts (Babel scope analysis + `@vue/compiler-sfc` template AST); `Codegraph::JS::Indexer` caches them by content SHA in `tmp/codegraph/js/facts.bin` and `Codegraph::JS::Linker` resolves them across files.
+
+- Options-API members (props/data/computed/methods/watch/hooks/mapped helpers) of a `.vue` file are flat decls: `js:<path>#<member>`; the component itself is `vue:<path>` (and is the `default` export). Template expressions are attributed to `vue:<path>`.
+- Vuex ids carry the type because getters/actions/mutations share names: `vuex:action:<ns>/<name>`, `vuex:mutation:…`, `vuex:getter:…`, `vuex:state:<module path>/<field>`; registered modules are `vuex_module` `vuex:<module path>`. `props.defined: false` marks keys used but never defined. `implemented_by` links a vuex node to its JS function; `alias_of` links a `mapGetters`/`mapActions`/… member to it. State edges carry `props.write` for assignments.
+- `route_helper:<name>` (kind `route_helper`, `_path`/`_url` stripped) — js-routes calls (`routes.foo_path()`, `uses_route`) and fetches whose URL comes from one (`fetches`, `props.http_method`). Literal URLs go to `url:<METHOD> <path>` with `${…}` → `:param`.
+- Other placeholder kinds: `package`/`package_export` (`pkg:vue#ref`), `asset` (non-JS files, `props.missing` if absent), `vue_event:<name>`, `vue_tag:<tag>` (tag that resolves to no component), `name:<method>` (shared with Ruby for `calls_unresolved`).
+- `listens` edges carry `event`/`handler`/`via` (`v-model`, `sync`); `renders` carries the passed `props` and `events`.

@@ -1,0 +1,368 @@
+# frozen_string_literal: true
+
+require "active_support/core_ext/enumerable"
+require "active_support/core_ext/object/blank"
+module Codegraph
+  # Read-only questions over the graph, rendered as compact text for an LLM caller.
+  class Query
+    USAGE_EDGES = %i[
+      calls dispatches callback routes_to delegates_to alias_of super references instantiates renders mounts
+      uses_route writes_column reads_column maps_to_column imports exports listens emits commits maps_getter fetches resolves_to translates tests builds
+      association includes extends prepends inherits
+    ].freeze
+    IMPACT_EDGES = (USAGE_EDGES - %i[association exports]).freeze
+    LIVE_ENTRY_KINDS = %i[route spec view file].freeze
+    VUE_HOOKS = %w[
+      data setup render mounted created beforeCreate beforeMount beforeUpdate updated beforeDestroy destroyed
+      beforeUnmount unmounted activated deactivated errorCaptured serverPrefetch
+    ].freeze
+
+    class NotFound < StandardError; end
+
+    def initialize(graph)
+      @graph = graph
+    end
+
+    def search(query:, kind: nil, limit: 30)
+      needle = query.to_s.downcase
+      kinds = Array(kind).map(&:to_sym)
+      hits = @graph.nodes.values.filter_map do |node|
+        next if kinds.any? && kinds.exclude?(node[:kind])
+
+        score = match_score(node, needle)
+        [node, score] if score
+      end
+      lines = hits.sort_by { |node, score| [-score, node[:id].size] }.first(limit).map { |node, _| node_line(node) }
+      lines.empty? ? "No match for #{query.inspect}." : lines.join("\n")
+    end
+
+    def describe(target:)
+      node = resolve(target)
+      out = [node_line(node)]
+      node[:locations].first(8).each { out << "  at #{it[:file]}:#{it[:line]}#{"-#{it[:end_line]}" if it[:end_line]}" }
+      props = node[:props].reject { |_, value| value.nil? || value == [] || value == {} }
+      out << "  props: #{props.map { |key, value| "#{key}=#{value.inspect}" }.join(' ')}" unless props.empty?
+      if %i[class module].include?(node[:kind])
+        out << "  ancestors: #{ancestors(node[:id]).join(' < ')}"
+        out << "  descendants: #{descendants(node[:id]).size}"
+      end
+      out << "  out: #{edge_counts(@graph.out_edges(node[:id]))}"
+      out << "  in:  #{edge_counts(@graph.in_edges(node[:id]))}"
+      unresolved = name_only_sites(node)
+      out << "  name-only candidate call sites (receiver type unknown): #{unresolved.size}" if unresolved.any?
+      out.join("\n")
+    end
+
+    def references(target:, types: nil, include_name_only: false, limit: 200)
+      node = resolve(target)
+      types &&= Array(types).map(&:to_sym)
+      edges = incoming_usages(node).select { types.nil? || types.include?(it[:type]) }
+      lines = edges.first(limit).map { edge_line(it, :from) }
+      header = "#{edges.size} reference(s) to #{node[:id]}"
+      if include_name_only
+        sites = name_only_sites(node)
+        lines += sites.first(limit).map { |from, file, line, receiver, _| "name-only  #{from}  #{file}:#{line}#{" (receiver #{receiver})" if receiver}" }
+        header += " + #{sites.size} name-only candidate site(s)"
+      end
+      ([header] + lines).join("\n")
+    end
+
+    def outgoing(target:, types: nil, limit: 200)
+      node = resolve(target)
+      types &&= Array(types).map(&:to_sym)
+      edges = @graph.out_edges(node[:id]).select { types.nil? || types.include?(it[:type]) }
+      (["#{edges.size} outgoing edge(s) from #{node[:id]}"] + edges.first(limit).map { edge_line(it, :to) }).join("\n")
+    end
+
+    def hierarchy(target:, direction: "both")
+      node = resolve(target)
+      out = []
+      out << "ancestors: #{ancestors(node[:id]).join(' < ')}" if %w[both up].include?(direction)
+      if %w[both down].include?(direction)
+        tree = descendants(node[:id])
+        out << "descendants (#{tree.size}):"
+        tree.first(300).each { out << "  #{it}" }
+      end
+      out.join("\n")
+    end
+
+    def members(target:, inherited: false, include_generated: true)
+      node = resolve(target)
+      owners = inherited ? ancestors(node[:id]) : [node[:id]]
+      out = []
+      owners.each do |owner|
+        children = @graph.out_edges(owner, type: :contains).map { @graph.node(it[:to]) }.compact
+        children = children.reject { it[:props][:generated_by] } unless include_generated
+        next if children.empty?
+
+        out << "#{owner}:"
+        children.sort_by { [it[:kind].to_s, it[:id]] }.each do |child|
+          tag = [child[:props][:visibility], child[:props][:generated_by] && "generated:#{child[:props][:generated_by]}"].compact.join(" ")
+          out << "  #{child[:kind]} #{child[:id]}#{" [#{tag}]" unless tag.empty?}#{location(child)}"
+        end
+      end
+      out.empty? ? "#{node[:id]} has no members." : out.join("\n")
+    end
+
+    def traverse(start:, types: nil, direction: "out", depth: 3, limit: 300)
+      node = resolve(start)
+      types &&= Array(types).map(&:to_sym)
+      seen = { node[:id] => true }
+      frontier = [node[:id]]
+      lines = []
+      depth.to_i.times do |level|
+        next_frontier = []
+        frontier.each do |id|
+          step_edges(id, direction, types).each do |edge|
+            other = direction == "in" ? edge[:from] : edge[:to]
+            next if seen[other]
+
+            seen[other] = true
+            next_frontier << other
+            lines << "#{'  ' * level}#{edge[:type]} #{other}#{" (#{edge[:file]}:#{edge[:line]})" if edge[:file]}"
+            return (lines << "… truncated at #{limit}").join("\n") if lines.size >= limit
+          end
+        end
+        frontier = next_frontier
+      end
+      lines.empty? ? "Nothing reachable from #{node[:id]}." : lines.join("\n")
+    end
+
+    def path(from:, to:, types: nil, max_depth: 8)
+      source = resolve(from)
+      target = resolve(to)
+      types &&= Array(types).map(&:to_sym)
+      parents = { source[:id] => nil }
+      frontier = [source[:id]]
+      max_depth.to_i.times do
+        next_frontier = []
+        frontier.each do |id|
+          step_edges(id, "out", types).each do |edge|
+            next if parents.key?(edge[:to])
+
+            parents[edge[:to]] = edge
+            return render_path(parents, target[:id]) if edge[:to] == target[:id]
+
+            next_frontier << edge[:to]
+          end
+        end
+        frontier = next_frontier
+      end
+      "No path from #{source[:id]} to #{target[:id]} within #{max_depth} hops."
+    end
+
+    def impact(target:, depth: 4, limit: 400)
+      node = resolve(target)
+      seen = { node[:id] => 0 }
+      frontier = impact_seeds(node)
+      frontier.each { seen[it] ||= 0 }
+      depth.to_i.times do |level|
+        next_frontier = []
+        frontier.each do |id|
+          @graph.in_edges(id).each do |edge|
+            next unless IMPACT_EDGES.include?(edge[:type]) && !seen.key?(edge[:from])
+
+            seen[edge[:from]] = level + 1
+            next_frontier << edge[:from]
+          end
+        end
+        frontier = next_frontier
+      end
+      affected = seen.keys - [node[:id]]
+      grouped = affected.map { @graph.node(it) }.compact.group_by { it[:kind] }
+      out = ["Impact of #{node[:id]}: #{affected.size} dependent node(s) within #{depth} hops"]
+      %i[spec route view vue_component js_module class module method js_function].each do |kind|
+        list = grouped.delete(kind)
+        next unless list
+
+        out << "#{kind} (#{list.size}):"
+        list.sort_by { seen[it[:id]] }.first(limit / 4).each { out << "  [#{seen[it[:id]]}] #{it[:id]}#{location(it)}" }
+      end
+      grouped.each { |kind, list| out << "#{kind}: #{list.size}" }
+      sites = name_only_sites(node)
+      out << "note: #{sites.size} name-only call site(s) with unknown receiver may also reach it (see references include_name_only)" if sites.any?
+      out.join("\n")
+    end
+
+    def unused(kind: "method", path_prefix: nil, limit: 200)
+      kinds = Array(kind).map(&:to_sym)
+      candidates = @graph.nodes.values.select do |node|
+        kinds.include?(node[:kind]) && !node[:props][:generated_by] && in_prefix?(node, path_prefix) && !entry_point?(node)
+      end
+      dead = candidates.select { |node| incoming_usages(node).empty? }
+      definite, name_matched = dead.partition { name_only_sites(it).empty? }
+      out = ["#{definite.size} with no references at all; #{name_matched.size} more referenced only by name-matching calls on unknown receivers"]
+      definite.sort_by { it[:id] }.first(limit).each { out << "  #{it[:id]}#{location(it)}" }
+      unless name_matched.empty?
+        out << "name-only:"
+        name_matched.sort_by { it[:id] }.first(limit / 2).each { out << "  #{it[:id]} (#{name_only_sites(it).size} name-only sites)#{location(it)}" }
+      end
+      out.join("\n")
+    end
+
+    def outline(file:)
+      nodes = @graph.nodes_in_file(file).reject { it[:kind] == :file }
+      return "Nothing indexed for #{file}." if nodes.empty?
+
+      nodes.sort_by { location_in(it, file)&.dig(:line) || 0 }.map do |node|
+        loc = location_in(node, file)
+        "#{loc && loc[:line]}#{"-#{loc[:end_line]}" if loc&.dig(:end_line)}  #{node[:kind]} #{node[:id]}"
+      end.join("\n")
+    end
+
+    def stats
+      stats = @graph.stats
+      ["nodes: #{stats[:nodes]}, edges: #{stats[:edges]}, unresolved call sites: #{@graph.unresolved.values.sum(&:size)}",
+       "node kinds: #{stats[:node_kinds].map { |key, value| "#{key}=#{value}" }.join(' ')}",
+       "edge types: #{stats[:edge_types].map { |key, value| "#{key}=#{value}" }.join(' ')}",
+       "call confidence: #{@graph.edges.select { it[:type] == :calls }.group_by { it[:props][:confidence] }.map { |key, list| "#{key}=#{list.size}" }.join(' ')}"].join("\n")
+    end
+
+    def resolve(target)
+      target = target.to_s.strip
+      return @graph.node(target) if @graph.node?(target)
+
+      %w[rb: js: vue: route: view: spec: db: factory: flag: i18n: vuex: url: pkg: file:].each do |prefix|
+        return @graph.node("#{prefix}#{target}") if @graph.node?("#{prefix}#{target}")
+      end
+      matches = @graph.nodes_named(target)
+      matches = @graph.nodes_named(target.split(/[#.]/).last).select { it[:id].end_with?(target) } if matches.empty?
+      raise NotFound, "No node matches #{target.inspect}. Try the search tool." if matches.empty?
+      return matches.first if matches.size == 1
+
+      preferred = matches.reject { it[:kind] == :external }
+      return preferred.first if preferred.size == 1
+
+      raise NotFound, "Ambiguous #{target.inspect}; use an id:\n#{matches.first(20).map { node_line(it) }.join("\n")}"
+    end
+
+    private
+    def match_score(node, needle)
+      id = node[:id].downcase
+      name = node[:name].to_s.downcase
+      return 100 if name == needle || id.end_with?(":#{needle}")
+      return 80 if id.end_with?(needle)
+      return 60 if name.start_with?(needle)
+      return 40 if name.include?(needle)
+
+      20 if id.include?(needle)
+    end
+
+    def incoming_usages(node)
+      edges = @graph.in_edges(node[:id]).select { USAGE_EDGES.include?(it[:type]) && it[:from] != node[:id] }
+      edges += @graph.in_edges(node[:id].sub(/\Avue:/, "js:"), type: :imports) if node[:kind] == :vue_component
+      if node[:kind] == :method && node[:props][:owner]
+        owner_chain = ancestors("rb:#{node[:props][:owner]}").map { it.delete_prefix("rb:") }
+        @graph.out_edges(node[:id], type: :overrides).each do |edge|
+          virtual = @graph.in_edges(edge[:to]).select do |usage|
+            next false unless %i[calls dispatches].include?(usage[:type]) && usage[:props][:confidence] != :heuristic
+
+            receiver = usage[:props][:receiver]
+            receiver.nil? || owner_chain.include?(receiver)
+          end
+          edges += virtual.map { it.merge(props: it[:props].merge(via_override: edge[:to])) }
+        end
+      end
+      edges
+    end
+
+    def name_only_sites(node)
+      return js_name_only_sites(node) if node[:lang] != :ruby && %i[js_function js_variable].include?(node[:kind])
+      return [] unless node[:kind] == :method && node[:lang] == :ruby
+
+      owner = node[:props][:owner]
+      related = owner ? (ancestors("rb:#{owner}") + descendants("rb:#{owner}")).map { it.delete_prefix("rb:") } : []
+      (@graph.unresolved[node[:name]] || []).select { |_, _, _, receiver, _| receiver.nil? || related.include?(receiver) }
+    end
+
+    def js_name_only_sites(node)
+      @graph.in_edges("name:#{node[:name]}", type: :calls_unresolved).map { [it[:from], it[:file], it[:line], it[:props][:receiver], nil] }
+    end
+
+    def entry_point?(node)
+      props = node[:props]
+      name = node[:name].to_s
+      return true if node[:kind] == :method && props[:visibility] == :public && props[:owner].to_s.end_with?("Controller", "Mailer", "Job", "Worker", "Tool", "Serializer", "Channel", "Preview")
+      return true if %w[initialize perform perform_service call method_missing respond_to_missing? to_s as_json inspect].include?(name)
+      return true if node[:lang] != :ruby && node[:id].include?(".props.")
+      return true if node[:lang] != :ruby && (VUE_HOOKS.include?(name) || name.start_with?("watch:") || props[:section] == "watch")
+      return true if node[:locations].all? { it[:file].to_s.start_with?("spec/", "db/", "config/") }
+
+      @graph.out_edges(node[:id], type: :overrides).any?
+    end
+
+    def impact_seeds(node)
+      seeds = [node[:id]]
+      seeds += @graph.out_edges(node[:id], type: :contains).pluck(:to) if %i[class module vue_component js_module].include?(node[:kind])
+      seeds += @graph.in_edges(node[:id], type: :alias_of).pluck(:from)
+      seeds
+    end
+
+    def step_edges(id, direction, types)
+      edges = direction == "in" ? @graph.in_edges(id) : @graph.out_edges(id)
+      types ? edges.select { types.include?(it[:type]) } : edges
+    end
+
+    def render_path(parents, target)
+      steps = []
+      edge = parents[target]
+      while edge
+        steps.unshift(edge)
+        edge = parents[edge[:from]]
+      end
+      ([steps.first[:from]] + steps.map { "  -#{it[:type]}-> #{it[:to]}#{" (#{it[:file]}:#{it[:line]})" if it[:file]}" }).join("\n")
+    end
+
+    def ancestors(id)
+      chain = @graph.node(id)&.dig(:props, :ancestors)
+      return [id] + chain.map { "rb:#{it}" } if chain
+
+      result = [id]
+      queue = [id]
+      until queue.empty?
+        current = queue.shift
+        @graph.out_edges(current, type: %i[prepends includes inherits]).each do |edge|
+          next if result.include?(edge[:to])
+
+          result << edge[:to]
+          queue << edge[:to]
+        end
+      end
+      result
+    end
+
+    def descendants(id)
+      result = []
+      queue = [id]
+      until queue.empty?
+        current = queue.shift
+        @graph.in_edges(current, type: %i[inherits includes prepends extends]).each do |edge|
+          next if result.include?(edge[:from]) || edge[:from] == id
+
+          result << edge[:from]
+          queue << edge[:from]
+        end
+      end
+      result
+    end
+
+    def edge_counts(edges) = edges.group_by { it[:type] }.map { |key, list| "#{key}=#{list.size}" }.join(" ").then { it.empty? ? "none" : it }
+
+    def node_line(node) = "#{node[:kind]} #{node[:id]}#{location(node)}"
+
+    def edge_line(edge, side)
+      confidence = edge[:props][:confidence]
+      extra = edge[:props].except(:confidence).compact.map { |key, value| "#{key}=#{value}" }.join(" ")
+      "#{edge[:type]}  #{edge[side]}#{"  #{edge[:file]}:#{edge[:line]}" if edge[:file]}#{" [#{confidence}]" if confidence}#{" #{extra}" unless extra.empty?}"
+    end
+
+    def location(node)
+      loc = node[:locations].first
+      loc ? "  (#{loc[:file]}:#{loc[:line]})" : ""
+    end
+
+    def location_in(node, file) = node[:locations].find { it[:file] == file }
+
+    def in_prefix?(node, prefix) = prefix.nil? || node[:locations].any? { it[:file].to_s.start_with?(prefix) }
+  end
+end
