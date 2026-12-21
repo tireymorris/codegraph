@@ -47,6 +47,7 @@ module Codegraph
         emit_templates
         emit_pending_strings
         @graph.unresolved.merge!(@unresolved)
+        collect_word_sites
         self
       end
 
@@ -145,6 +146,16 @@ module Codegraph
             type = { include: :includes, extend: :extends, prepend: :prepends }[mixin[:kind]]
             @graph.add_edge(id, ensure_const_node(mixin[:qname]), type, file: mixin[:file], line: mixin[:line])
           end
+        end
+      end
+
+      def collect_word_sites
+        names = @schema.tables.each_value.flat_map { |table| table.columns.map(&:name) }.to_set
+        names.merge(@graph.nodes.each_value.filter_map { it[:kind] == :view && it[:id][%r{\Aview:app/views/layouts/(?:.*/)?(\w+)[^/]*\z}, 1] })
+        @facts.each do |file, facts|
+          next if file.start_with?("spec/", "test/")
+
+          facts[:words].each { |word, line| (@graph.word_sites[word] ||= []) << [file, line] if names.include?(word) }
         end
       end
 

@@ -444,6 +444,8 @@ module Codegraph
           @mounting = nil
         end
 
+        def scope_module = @scope[:module].presence
+
         def devise_for(*resources, **options)
           resources.each { DeviseRoutes.new(self, @loader, it, options).draw }
         end
@@ -762,9 +764,9 @@ module Codegraph
           @path_names = Hash.new { |h, k| h[k] = k.to_s }
           @path_names.merge!(registration: "", request_sms: "request-sms", request_phone_call: "request-phone-call")
           @path_names.merge!(options[:path_names] || {})
-          modyoule = (options[:module] || "devise").to_s
+          modyoule = (options[:module] || mapper.scope_module || "devise").to_s
           @controllers = Hash.new { |h, k| h[k] = "#{modyoule}/#{k}" }
-          @controllers[:passwords] = "devise_authy/passwords"
+          @controllers[:passwords] = "devise_authy/passwords" if @modules.include?(:authy_authenticatable)
           @controllers.merge!((options[:controllers] || {}).transform_keys(&:to_sym))
         end
 
@@ -889,6 +891,7 @@ module Codegraph
           @mapper = mapper
           @file = file
           @locals = [{}]
+          @shared = [{}]
         end
 
         def run(node) = statement(node)
@@ -915,8 +918,18 @@ module Codegraph
           return if node.receiver
 
           args, opts = arguments(node)
+          opts = @shared.last.merge(opts)
+          return with_options(node.block, opts) if node.name == :with_options
+
           block = node.block.is_a?(Prism::BlockNode) ? -> { block_body(node.block) } : nil
           @mapper.at(@file, node.location.start_line) { @mapper.call_dsl(node.name, args, opts, block) }
+        end
+
+        def with_options(block, opts)
+          @shared.push(opts)
+          block_body(block)
+        ensure
+          @shared.pop
         end
 
         def each_call(node)

@@ -57,6 +57,7 @@ module Codegraph
         alias_method_node: :visit_alias,
         super_node: :visit_super,
         forwarding_super_node: :visit_super,
+        symbol_node: :visit_word,
         block_node: :visit_block_node,
         lambda_node: :visit_lambda,
         string_node: :visit_string, interpolated_string_node: :visit_interpolated_string, assoc_node: :visit_assoc
@@ -76,7 +77,7 @@ module Codegraph
         @facts = {
           file:, scopes: [{ id: ROOT, kind: :root, path: nil, parent: nil, line: 1 }],
           methods: [], mixins: [], consts: [], dsl: [], calls: [], refs: [], ivars: [], strings: [], i18n_wrappers: [], factories: [],
-          errors: []
+          words: {}, errors: []
         }
         @visibility = {}
       end
@@ -97,18 +98,34 @@ module Codegraph
         handler ? send(handler, node, ctx) : visit_children(node, ctx)
       end
 
+      # Column names also turn up as bare symbols (permit lists, dashboards) and inside SQL strings.
+      def visit_word(node, _ctx)
+        words = node.is_a?(Prism::SymbolNode) ? [node.unescaped] : node.unescaped.scrub.scan(/\A\w+\z|[a-z]+(?:_[a-z0-9]+)+/)
+        words.each { @facts[:words][it] ||= node.location.start_line }
+      end
+
       def visit_children(node, ctx) = node.compact_child_nodes.each { visit(it, ctx) }
 
       # Dotted literals may be translation keys passed around as data; the linker keeps only defined keys.
       def visit_string(node, ctx)
+        visit_word(node, ctx)
         value = node.unescaped
         return unless value.valid_encoding?
+
+        record_script_routes(node, ctx) if ctx.view
 
         @facts[:strings] << { kind: :path_literal, value:, scope: ctx.scope, method: ctx.method_index, line: node.location.start_line, singleton: ctx.singleton } if value.match?(PATH_LITERAL)
         @facts[:refs] << { scope: ctx.scope, method: ctx.method_index, const: { path: value, scope: ROOT }, line: node.location.start_line, string: true } if value.include?("::") && value.match?(CLASS_NAME)
         return unless value.match?(KEY_LITERAL) && !ctx.view
 
         @facts[:strings] << { kind: :key_literal, value:, scope: ctx.scope, method: ctx.method_index, line: node.location.start_line, singleton: ctx.singleton }
+      end
+
+      # js-routes puts every path helper on a global `Routes` for scripts in templates.
+      def record_script_routes(node, ctx)
+        node.unescaped.each_line.with_index do |line, index|
+          line.scan(/\bRoutes\.(\w+_(?:path|url))\b/) { |(name)| @facts[:calls] << call_fact(name, [:self], node, ctx).merge(line: node.location.start_line + index) }
+        end
       end
 
       def visit_class(node, ctx)
@@ -228,7 +245,7 @@ module Codegraph
             visibility: current_visibility(ctx, false), loop: (loop_names(args.first, ctx) if name == :define_method)
           }
           record_string(:layout, args.first.unescaped, node, ctx) if name == :layout && args.first.is_a?(Prism::StringNode)
-          record_raw_call(name.to_s, [:self], node, ctx)
+          record_raw_call(name.to_s, [:self], node, ctx, columns: column_args(node, args, ctx))
           args.each { visit(it, ctx) }
           visit_call_block(node, ctx.with(method_index: nil))
         end
@@ -239,7 +256,7 @@ module Codegraph
           scope: ctx.scope, singleton: true, name: node.name.to_s, args: (node.arguments&.arguments || []).map { literal(it, ctx) },
           line: node.location.start_line, end_line: node.location.end_line, block: false
         }
-        visit_children(node, ctx)
+        visit_children(node, ctx) unless node.name == :ignored_columns=
       end
 
       def visit_visibility(node, args, ctx)
@@ -318,7 +335,7 @@ module Codegraph
       def visit_attribute_update(node, ctx)
         receiver = node.receiver ? type_of(node.receiver, ctx) : [:self]
         [node.read_name, node.write_name].each { record_raw_call(it.to_s, receiver, node, ctx) }
-        visit_children(node, ctx)
+        visit_children(node, ctx) unless node.read_name == :ignored_columns
       end
 
       def visit_const_write(node, ctx)
@@ -483,8 +500,8 @@ module Codegraph
         end
       end
 
-      def record_raw_call(name, receiver, node, ctx, via: nil)
-        @facts[:calls] << call_fact(name, receiver, node, ctx, via:)
+      def record_raw_call(name, receiver, node, ctx, **extra)
+        @facts[:calls] << call_fact(name, receiver, node, ctx, **extra)
       end
 
       # `t("a.#{x}")` and `t(:b, scope: [:a, var])` become key patterns with `*` for the parts only known at runtime.

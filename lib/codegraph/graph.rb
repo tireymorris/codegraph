@@ -6,9 +6,12 @@ module Codegraph
   class Graph
     attr_reader :nodes, :edges
     attr_accessor :unresolved, :fingerprint
-    attr_writer :key_literals
+    attr_writer :key_literals, :word_sites
 
     def key_literals = @key_literals ||= []
+
+    # Column or layout name → [file, line] of each file that spells it as a symbol or in a string.
+    def word_sites = @word_sites ||= {}
 
     def initialize
       @nodes = {}

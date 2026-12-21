@@ -543,6 +543,7 @@ class ScriptExtractor {
   routeHelper(node) {
     if (node?.type !== "CallExpression") return null;
     const chain = memberChain(node.callee);
+    if (chain[0] === "window") chain.shift();
     if (chain.length !== 2 || !/_(path|url)$/.test(chain[1])) return null;
     if (!this.routesLocals.has(chain[0]) && chain[0] !== "Routes") return null;
     return chain[1].replace(/_(path|url)$/, "");

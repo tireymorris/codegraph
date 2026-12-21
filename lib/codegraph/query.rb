@@ -2,6 +2,8 @@
 
 require "active_support/core_ext/enumerable"
 require "active_support/core_ext/object/blank"
+require "active_support/core_ext/string/inflections"
+
 module Codegraph
   # Read-only questions over the graph, rendered as compact text for an LLM caller.
   class Query
@@ -29,21 +31,26 @@ module Codegraph
       componentDidMount componentDidUpdate componentWillUnmount shouldComponentUpdate componentDidCatch
       getSnapshotBeforeUpdate getDerivedStateFromProps getDerivedStateFromError
     ].freeze
+    # Nothing declares these in the code we index, so one that nobody uses can't be seen.
+    USE_ONLY_KINDS = %i[flag external name package package_export route_helper url vue_event vue_tag].freeze
+    # Nothing points at these directly, only at what they hold.
+    CONTAINER_KINDS = %i[vuex_module file].freeze
     # Nothing points at these by construction, so "no incoming usage" says nothing about them.
-    UNTRACKED_KINDS = %i[file spec].freeze
     # Methods Rails and Devise call by name on app classes.
     FRAMEWORK_METHODS = %w[
       table_name_prefix to_param to_partial_path to_key cache_key user_for_paper_trail default_url_options
       search_data should_index? flipper_id
       after_sign_in_path_for after_sign_out_path_for after_sign_up_path_for after_inactive_sign_up_path_for
     ].freeze
+    # Columns that Rails, an association or an attachment fills in without naming them.
+    MANAGED_COLUMN = /\A(id|type|created_at|updated_at|lock_version|\w+_(id|count|file_name|file_size|content_type))\z/
     # Classes the framework finds by naming convention or directory scan, never by constant reference.
     DISCOVERED_ANCESTORS = %w[
       ActionMailbox::Base ActionMailer::Preview ActionCable::Connection::Base ActionCable::Channel::Base Administrate::BaseDashboard
       Rails::Generators::Base Rails::Generators::NamedBase
     ].freeze
     # Overrides of templates that gems render.
-    GEM_VIEW_DIRS = %w[devise/ doorkeeper/ kaminari/ exception_notifier/ fields/ admin/application/].freeze
+    GEM_VIEW_DIRS = %w[devise/ doorkeeper/ kaminari/ exception_notifier/ fields/ admin/application/ active_storage/ layouts/action_text/ layouts/turbo_rails/].freeze
     FRAMEWORK_MEMBERS = {
       "ActionCable::Connection::Base" => %w[connect disconnect],
       "Administrate::BaseDashboard" => %w[ATTRIBUTE_TYPES COLLECTION_ATTRIBUTES SHOW_PAGE_ATTRIBUTES FORM_ATTRIBUTES COLLECTION_FILTERS display_resource],
@@ -92,7 +99,7 @@ module Codegraph
     def references(target:, types: nil, include_name_only: false, limit: nil)
       node = resolve(target)
       types = known_types(types)
-      edges = incoming_usages(node).select { types.nil? || types.include?(it[:type]) }
+      edges = (CONTAINER_KINDS.include?(node[:kind]) ? usages_with_parts(node) : incoming_usages(node)).select { types.nil? || types.include?(it[:type]) }
       header = "#{edges.size} reference(s) to #{node[:id]}"
       if (subclass = inherited_owner(target, node))
         receivers = descendants_of(subclass) << subclass
@@ -118,6 +125,9 @@ module Codegraph
     def hierarchy(target:, direction: "both")
       check_direction(direction, %w[up down both])
       node = resolve(target)
+      return method_hierarchy(node, direction) if node[:kind] == :method
+      return containment(node, direction) unless %i[class module external].include?(node[:kind])
+
       out = []
       if %w[both up].include?(direction)
         out << "superclasses: #{superclass_chain(node[:id]).join(' < ')}"
@@ -131,17 +141,40 @@ module Codegraph
       out.join("\n")
     end
 
+    def method_hierarchy(node, direction)
+      above = @graph.out_edges(node[:id], type: :overrides).pluck(:to).uniq
+      below = @graph.in_edges(node[:id], type: :overrides).pluck(:from).uniq
+      relatives(node, direction, "overrides:" => above, "overridden by (#{below.size}):" => below)
+    end
+
+    def containment(node, direction)
+      holders = @graph.in_edges(node[:id], type: :contains).pluck(:from).uniq
+      held = children(node).pluck(:id)
+      relatives(node, direction, "inside:" => holders, "contains (#{held.size}):" => held)
+    end
+
+    def children(node)
+      node[:kind] == :file ? parts(node) : @graph.out_edges(node[:id], type: :contains).filter_map { @graph.node(it[:to]) }
+    end
+
+    def relatives(node, direction, groups)
+      wanted = { "up" => groups.first(1), "down" => groups.drop(1), "both" => groups.to_a }.fetch(direction).reject { |_, ids| ids.empty? }
+      return "#{node[:id]} has nothing above or below it." if wanted.empty?
+
+      wanted.flat_map { |label, ids| [label, *ids.sort.map { "  #{it}#{location(@graph.node(it))}" }] }.join("\n")
+    end
+
     def members(target:, inherited: false, include_generated: true)
       node = resolve(target)
       owners = inherited ? ancestors(node[:id]) : [node[:id]]
       out = []
       owners.each do |owner|
-        children = @graph.out_edges(owner, type: :contains).map { @graph.node(it[:to]) }.compact
-        children = children.reject { it[:props][:generated_by] } unless include_generated
-        next if children.empty?
+        held = @graph.node?(owner) ? children(@graph.node(owner)) : []
+        held = held.reject { it[:props][:generated_by] } unless include_generated
+        next if held.empty?
 
         out << "#{owner}:"
-        children.sort_by { [it[:kind].to_s, it[:id]] }.each do |child|
+        held.sort_by { [it[:kind].to_s, it[:id]] }.each do |child|
           tag = [child[:props][:visibility], child[:props][:generated_by] && "generated:#{child[:props][:generated_by]}"].compact.join(" ")
           out << "  #{child[:kind]} #{child[:id]}#{" [#{tag}]" unless tag.empty?}#{location(child)}"
         end
@@ -192,7 +225,7 @@ module Codegraph
       max_depth.to_i.times do |level|
         next_frontier = []
         frontier.each do |id|
-          step_edges(id, "out", types, start: level.zero?).each do |edge|
+          step_edges(id, "out", types, start: level.zero?, goal: target[:id]).each do |edge|
             next if parents.key?(edge[:to])
 
             parents[edge[:to]] = edge
@@ -215,7 +248,7 @@ module Codegraph
         next_frontier = []
         frontier.each do |id|
           @graph.in_edges(id).each do |edge|
-            next unless IMPACT_EDGES.include?(edge[:type]) && !seen.key?(edge[:from])
+            next unless (IMPACT_EDGES.include?(edge[:type]) || edge[:to].start_with?("name:")) && !seen.key?(edge[:from])
 
             seen[edge[:from]] = level + 1
             next_frontier << edge[:from]
@@ -242,22 +275,25 @@ module Codegraph
       kinds = known_kinds(kind)
       return dangling_routes(path_prefix, limit) if kinds == [:route]
 
-      untracked = kinds & UNTRACKED_KINDS
-      raise ArgumentError, "Usage isn't tracked for kind #{untracked.join(', ')}; try class, module, js_module or view." if untracked.any?
+      raise ArgumentError, "Nothing in the code uses a spec: the test runner finds and runs them all." if kinds.include?(:spec)
 
       candidates = @graph.nodes.values.select do |node|
         kinds.include?(node[:kind]) && !node[:props][:generated_by] && in_prefix?(node, path_prefix) && !entry_point?(node)
       end
-      usages = candidates.index_with { |node| incoming_usages(node).reject { inside?(node, it[:from]) } }
+      usages = candidates.index_with { |node| outside_usages(node) }
       dead = candidates.select { usages[it].empty? }
       tested = candidates.select { |node| usages[node].any? && usages[node].all? { test_file?(it[:file]) } && node[:locations].none? { test_file?(it[:file]) } && !dynamically_sent?(node) }
       dynamic, dead = dead.partition { dynamically_sent?(it) }
-      definite, name_matched = dead.partition { name_only_sites(it).empty? }
+      vouched = tested.index_with { |node| all_name_only_sites(node).reject { test_file?(it[1]) } }.reject { |_, found| found.empty? }
+      tested -= vouched.keys
+      dead += vouched.keys
+      sites = dead.index_with { |node| vouched[node] || all_name_only_sites(node) }
+      definite, name_matched = dead.partition { sites[it].empty? }
       out = ["#{definite.size} with no references at all; #{name_matched.size} more referenced only by name-matching calls on unknown receivers#{"; #{dynamic.size} more on classes that receive send/public_send with a computed name" if dynamic.any?}#{"; #{tested.size} more used only by specs" if tested.any?}"]
       out.concat(limited(definite.sort_by { it[:id] }.map { "  #{it[:id]}#{location(it)}" }, limit))
       unless name_matched.empty?
         out << "name-only:"
-        out.concat(limited(name_matched.sort_by { it[:id] }.map { "  #{it[:id]} (#{name_only_sites(it).size} name-only sites)#{location(it)}" }, limit))
+        out.concat(limited(name_matched.sort_by { it[:id] }.map { "  #{it[:id]} (#{sites[it].size} name-only sites)#{location(it)}" }, limit))
       end
       if tested.any?
         out << "spec-only:"
@@ -267,6 +303,8 @@ module Codegraph
         out << "dynamic send:"
         out.concat(limited(dynamic.sort_by { it[:id] }.map { "  #{it[:id]}#{location(it)}" }, limit))
       end
+      use_only = kinds & USE_ONLY_KINDS
+      out << "#{use_only.join(', ')} nodes are only known from their uses, so one that nothing uses can't be listed." if use_only.any?
       out.join("\n")
     end
 
@@ -400,6 +438,8 @@ module Codegraph
     end
 
     def incoming_usages(node)
+      return @graph.in_edges(node[:id]) if node[:kind] == :name
+
       edges = @graph.in_edges(node[:id]).select { USAGE_EDGES.include?(it[:type]) && it[:from] != node[:id] }
       edges += @graph.in_edges(node[:id].sub(/\Avue:/, "js:"), type: :imports) if node[:kind] == :vue_component
       # A component's module exporting it isn't a use; importing that module is.
@@ -420,6 +460,47 @@ module Codegraph
       edges
     end
 
+    # Nodes whose uses count as uses of this one.
+    def parts(node)
+      case node[:kind]
+      when :column then @graph.in_edges(node[:id], type: :maps_to_column).filter_map { @graph.node(it[:from]) }
+      when :vuex_module then @graph.out_edges(node[:id], type: :contains).filter_map { @graph.node(it[:to]) }
+      when :vuex_action, :vuex_getter, :vuex_mutation, :vuex_state then same_store_entry(node)
+      when :class, :module then @graph.out_edges(node[:id], type: :contains).filter_map { @graph.node(it[:to]) }.select { it[:kind] == :constant }
+      when :file
+        held = @graph.nodes_in_file(node[:name]).reject { it[:kind] == :file }
+        held.reject { |outer| namespace?(outer) && held.none? { %i[method constant].include?(it[:kind]) && it[:id].match?(/\A#{Regexp.escape(outer[:id])}(\.|#|::)[^:.#]+\z/) } }
+      else []
+      end
+    end
+
+    def usages_with_parts(node)
+      own = incoming_usages(node).reject { it[:type] == :maps_to_column }
+      edges = (own + parts(node).flat_map { incoming_usages(it) }).uniq
+      node[:kind] == :file ? edges.reject { it[:file] == node[:name] } : edges
+    end
+
+    # An unused class's methods can't keep its file alive, so only what the file defines at the top counts.
+    def outside_usages(node)
+      return usages_with_parts(node).reject { inside?(node, it[:from]) } unless node[:kind] == :file
+
+      definitions(node).flat_map { |held| outside_usages(held) }.reject { it[:file] == node[:name] }
+    end
+
+    def definitions(file) = parts(file).select { %i[class module constant view].include?(it[:kind]) }
+
+    # One store definition gets a node per namespace it's mounted under.
+    def same_store_entry(node)
+      spots = node[:locations].map { it.values_at(:file, :line) }
+      spots.flat_map { |file, _| @graph.nodes_in_file(file) }.uniq.select do |other|
+        other[:kind] == node[:kind] && other[:id] != node[:id] && File.basename(other[:name]) == File.basename(node[:name]) && other[:locations].any? { spots.include?(it.values_at(:file, :line)) }
+      end
+    end
+
+    def namespace?(node)
+      node[:kind] == :module && @graph.out_edges(node[:id], type: :contains).any? { %i[class module].include?(@graph.node(it[:to])&.dig(:kind)) }
+    end
+
     # A class referring to itself doesn't keep it alive.
     def inside?(node, id) = %i[class module].include?(node[:kind]) && id.start_with?("#{node[:id]}#", "#{node[:id]}.", "#{node[:id]}::")
 
@@ -432,13 +513,21 @@ module Codegraph
         .flat_map { incoming_usages(it) }
     end
 
+    def all_name_only_sites(node) = [node, *(node[:kind] == :file ? definitions(node) : parts(node))].flat_map { name_only_sites(it) }
+
     def name_only_sites(node)
+      return word_sites(node[:name].split(".").last) if node[:kind] == :column
+      return word_sites(File.basename(node[:name])[/\A\w+/]) if node[:kind] == :view && node[:id].start_with?("view:app/views/layouts/")
       return js_name_only_sites(node) if node[:lang] != :ruby && %i[js_function js_variable].include?(node[:kind])
       return [] unless node[:kind] == :method && node[:lang] == :ruby
 
       owner = node[:props][:owner]
       related = owner ? (ancestors("rb:#{owner}") + descendants("rb:#{owner}")).map { it.delete_prefix("rb:") } : []
       (@graph.unresolved[node[:name]] || []).select { |_, _, _, receiver, _| receiver.nil? || related.include?(receiver) }
+    end
+
+    def word_sites(word)
+      (@graph.word_sites[word] || []).map { |file, line| ["file:#{file}", file, line, nil, nil] }
     end
 
     def js_name_only_sites(node)
@@ -466,11 +555,25 @@ module Codegraph
       return true if node[:lang] != :ruby && node[:id].include?(".props.")
       return true if node[:lang] != :ruby && %w[constructor toJSON toString].include?(name)
       return true if node[:lang] != :ruby && (VUE_HOOKS.include?(name) || REACT_HOOKS.include?(name) || name.start_with?("watch:") || props[:section] == "watch")
+      return true if node[:kind] == :module && name.end_with?("::ClassMethods")
+      return true if node[:kind] == :table && name.match?(/\A(active_storage|action_text|action_mailbox)_/)
       return true if node[:kind] == :view && node[:name].to_s.start_with?(*GEM_VIEW_DIRS)
       return i18n_entry_point?(node) if node[:kind] == :i18n_key
-      return true if node[:kind] != :factory && node[:locations].all? { it[:file].to_s.start_with?("spec/", "test/", "db/", "config/", "bin/", "(") }
+      return managed_column?(node) if node[:kind] == :column
+      return @graph.out_edges(node[:id]).any? || (held = definitions(node)).empty? || held.any? { entry_point?(it) } if node[:kind] == :file
+      return false if USE_ONLY_KINDS.include?(node[:kind])
+      return true if %i[factory table].exclude?(node[:kind]) && node[:locations].all? { it[:file].to_s.start_with?("spec/", "test/", "db/", "config/", "bin/", "(") }
 
       @graph.out_edges(node[:id], type: :overrides).any?
+    end
+
+    def managed_column?(node)
+      name = node[:name].to_s.split(".").last
+      return true if name.match?(MANAGED_COLUMN) || parts(node).empty?
+
+      { "type" => "id", "updated_at" => "file_name", "processing" => "file_name" }.any? do |suffix, sibling|
+        name.end_with?("_#{suffix}") && @graph.node?("#{node[:id].delete_suffix(suffix)}#{sibling}")
+      end
     end
 
     def framework_entry_point?(node)
@@ -478,7 +581,7 @@ module Codegraph
       when :method then FRAMEWORK_METHODS.include?(node[:name]) || framework_member?(node[:props][:owner], node[:name])
       when :constant then framework_member?(*node[:name].to_s.rpartition("::").values_at(0, 2))
       when :class then ancestor_names(node).intersect?(DISCOVERED_ANCESTORS) || enumerated?(node) || constantized?(node)
-      when :module then @graph.out_edges(node[:id], type: :contains).any? { %i[class module].include?(@graph.node(it[:to])&.dig(:kind)) }
+      when :module then namespace?(node)
       end
     end
 
@@ -519,6 +622,7 @@ module Codegraph
     end
 
     def own_members(node)
+      return parts(node).pluck(:id) if CONTAINER_KINDS.include?(node[:kind])
       return [] unless %i[class module vue_component js_module].include?(node[:kind])
 
       @graph.out_edges(node[:id], type: :contains).pluck(:to)
@@ -533,11 +637,11 @@ module Codegraph
 
     # Containment isn't flow: walking class → member would fake paths through every method of a referenced
     # class, so it is only followed from the start node unless asked for.
-    def step_edges(id, direction, types, start: false)
+    def step_edges(id, direction, types, start: false, goal: nil)
       edges = direction == "in" ? @graph.in_edges(id) : @graph.out_edges(id)
       return edges.select { types.include?(it[:type]) } if types
 
-      edges.reject { it[:type] == :calls_unresolved || (it[:type] == :contains && !start) }
+      edges.reject { (it[:type] == :calls_unresolved && it[:to] != goal) || (it[:type] == :contains && !start) }
     end
 
     def render_tree(children, id, level, lines)
@@ -573,7 +677,23 @@ module Codegraph
       end
       out = ["#{dangling.size} route(s) to actions with no method and no template"]
       out.concat(limited(dangling.map { "  #{it[:from]} → #{it[:to]}  (#{it[:file]}:#{it[:line]})" }, limit))
+      unlinked = unlinked_routes(path_prefix) - dangling.pluck(:from)
+      if unlinked.any?
+        out << "#{unlinked.size} more that no code in the app links to (they may still be reached from outside, such as webhooks and emails):"
+        out.concat(limited(unlinked.map { "  #{it}#{location(@graph.node(it))}" }, limit))
+      end
       out.join("\n")
+    end
+
+    # One path serves several verbs, and a path helper doesn't say which it means.
+    def unlinked_routes(path_prefix)
+      routes = @graph.nodes.values.select { it[:kind] == :route }
+      linked = routes.select { incoming_usages(it).any? }.to_set { it[:props][:path] }
+      routes.reject { linked.include?(it[:props][:path]) }.select { |route| in_prefix?(route, path_prefix) || route_handlers(route).any? { in_prefix?(it, path_prefix) } }.pluck(:id)
+    end
+
+    def route_handlers(route)
+      @graph.out_edges(route[:id], type: %i[routes_to references]).filter_map { @graph.node(it[:to]) }
     end
 
     def superclass_chain(id)

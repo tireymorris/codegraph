@@ -87,7 +87,7 @@ RSpec.describe Codegraph::Query do
   end
 
   it "refuses kinds that have no usage edges" do
-    expect { query.unused(kind: "file") }.to raise_error(ArgumentError, /file/)
+    expect { query.unused(kind: "spec") }.to raise_error(ArgumentError, "Nothing in the code uses a spec: the test runner finds and runs them all.")
   end
 
   it "treats framework-invoked members and framework-discovered classes as entry points" do
@@ -115,6 +115,227 @@ RSpec.describe Codegraph::Query do
 
     expect(result).to include("js:a.js#STALE.US")
     expect(result).not_to include("js:a.js#USED")
+  end
+
+  describe "kinds other than classes and methods" do
+    def table(name, *columns)
+      graph.add_node("db:#{name}", kind: :table, name:, lang: :sql, file: "db/schema.rb", line: 1)
+      columns.each do |column|
+        graph.add_node("db:#{name}.#{column}", kind: :column, name: "#{name}.#{column}", lang: :sql, file: "db/schema.rb", line: 2)
+        graph.add_edge("db:#{name}", "db:#{name}.#{column}", :contains)
+        graph.add_node("rb:Base##{column}", kind: :method, name: column, lang: :ruby, file: "db/schema.rb", line: 2, owner: "Base", generated_by: :column)
+        graph.add_edge("rb:Base##{column}", "db:#{name}.#{column}", :maps_to_column)
+      end
+    end
+
+    it "reports columns nobody reads, writes or calls an accessor for" do
+      table("bases", "written", "called", "maybe", "stale")
+      graph.add_edge("rb:Caller#go", "db:bases.written", :writes_column)
+      graph.add_edge("rb:Caller#go", "rb:Base#called", :calls)
+      graph.unresolved["maybe"] = [["rb:Caller#go", "app/caller.rb", 5, nil, nil]]
+
+      definite, name_only = query.unused(kind: "column").split("name-only:")
+
+      expect(definite).to include("db:bases.stale")
+      expect(definite).not_to include("db:bases.written", "db:bases.called", "db:bases.maybe")
+      expect(name_only).to include("db:bases.maybe")
+    end
+
+    it "leaves out columns Rails or an association manages" do
+      table("bases", "id", "created_at", "updated_at", "lock_version", "owner_id", "owner_type", "replies_count", "photo_file_name", "booking_type")
+
+      expect(query.unused(kind: "column")).to include("1 with no references", "db:bases.booking_type")
+    end
+
+    it "leaves out the columns an attachment fills in" do
+      table("bases", "photo_file_name", "photo_updated_at", "photo_processing", "synced_updated_at")
+
+      expect(query.unused(kind: "column")).to include("1 with no references", "db:bases.synced_updated_at")
+    end
+
+    it "leaves out columns of a table with no model, such as a gem's own" do
+      graph.add_node("db:tags", kind: :table, name: "tags", lang: :sql, file: "db/schema.rb", line: 1)
+      graph.add_node("db:tags.label", kind: :column, name: "tags.label", lang: :sql, file: "db/schema.rb", line: 2)
+
+      expect(query.unused(kind: "column")).to start_with("0 with no references")
+    end
+
+    it "reports tables no model is backed by" do
+      table("bases")
+      table("stale")
+      graph.add_edge("rb:Base", "db:bases", :backed_by)
+
+      result = query.unused(kind: "table")
+
+      expect(result).to include("db:stale")
+      expect(result).not_to include("db:bases")
+    end
+
+    it "counts uses of a store module's entries as uses of the module" do
+      %w[used stale].each do |name|
+        graph.add_node("vuex:#{name}", kind: :vuex_module, name:, lang: :js, file: "app/#{name}.js", line: 1)
+        graph.add_node("vuex:action:#{name}/load", kind: :vuex_action, name: "#{name}/load", lang: :js, file: "app/#{name}.js", line: 2)
+        graph.add_edge("vuex:#{name}", "vuex:action:#{name}/load", :contains)
+      end
+      graph.add_edge("js:app/page.js#go", "vuex:action:used/load", :dispatches, file: "app/page.js", line: 3)
+
+      result = query.unused(kind: "vuex_module")
+
+      expect(result).to include("vuex:stale")
+      expect(result).not_to include("vuex:used")
+    end
+
+    it "answers what a store module's users are through its entries" do
+      graph.add_node("vuex:cart", kind: :vuex_module, name: "cart", lang: :js, file: "app/cart.js", line: 1)
+      graph.add_node("vuex:action:cart/load", kind: :vuex_action, name: "cart/load", lang: :js, file: "app/cart.js", line: 2)
+      graph.add_node("js:app/page.js#go", kind: :js_function, name: "go", lang: :js, file: "app/page.js", line: 2)
+      graph.add_edge("vuex:cart", "vuex:action:cart/load", :contains)
+      graph.add_edge("js:app/page.js#go", "vuex:action:cart/load", :dispatches, file: "app/page.js", line: 3)
+
+      expect(query.references(target: "vuex:cart")).to include("app/page.js:3")
+      expect(query.impact(target: "vuex:cart")).to include("1 dependent", "js:app/page.js#go")
+    end
+
+    it "answers for a file through what the file defines" do
+      graph.add_node("file:app/base.rb", kind: :file, name: "app/base.rb", lang: :ruby, file: "app/base.rb", line: 1)
+      graph.add_edge("rb:Base#run", "rb:Base#other", :calls, file: "app/base.rb", line: 2)
+
+      expect(query.references(target: "app/base.rb")).to include("app/caller.rb:3")
+      expect(query.references(target: "app/base.rb")).not_to include("app/base.rb:2")
+      expect(query.impact(target: "app/base.rb")).to include("rb:Caller#go")
+      expect(query.members(target: "app/base.rb")).to include("rb:Base#run")
+    end
+
+    it "reports files whose definitions are all unused" do
+      graph.add_node("rb:Stale", kind: :class, name: "Stale", lang: :ruby, file: "app/stale.rb", line: 1)
+      %w[app/base.rb app/stale.rb app/script.rb].each { graph.add_node("file:#{it}", kind: :file, name: it, lang: :ruby, file: it, line: 1) }
+
+      result = query.unused(kind: "file")
+
+      expect(result).to include("file:app/stale.rb")
+      expect(result).not_to include("file:app/base.rb", "file:app/script.rb")
+    end
+
+    it "lists routes the app never links to, counting any verb on the same path" do
+      { "GET /used" => "/used", "PATCH /used" => "/used", "GET /stale" => "/stale" }.each do |name, path|
+        graph.add_node("route:#{name}", kind: :route, name:, lang: :ruby, file: "config/routes.rb", line: 1, path:)
+      end
+      graph.add_edge("rb:Caller#go", "route:GET /used", :uses_route)
+
+      result = query.unused(kind: "route")
+
+      expect(result).to include("route:GET /stale")
+      expect(result).not_to include("/used")
+    end
+
+    it "doesn't let matching method names vouch for an unused file" do
+      graph.add_node("rb:Stale", kind: :class, name: "Stale", lang: :ruby, file: "app/stale.rb", line: 1)
+      graph.add_node("rb:Stale#save", kind: :method, name: "save", lang: :ruby, file: "app/stale.rb", line: 2, owner: "Stale")
+      graph.add_node("file:app/stale.rb", kind: :file, name: "app/stale.rb", lang: :ruby, file: "app/stale.rb", line: 1)
+      graph.unresolved["save"] = [["rb:Caller#go", "app/caller.rb", 5, nil, nil]]
+
+      expect(query.unused(kind: "file")).to start_with("1 with no references")
+    end
+
+    it "finds the callers of a name whose definition is unknown" do
+      graph.add_node("name:toast", kind: :name, name: "toast", lang: nil)
+      graph.add_node("js:app/page.js#go", kind: :js_function, name: "go", lang: :js, file: "app/page.js", line: 1)
+      graph.add_edge("js:app/page.js#go", "name:toast", :calls_unresolved, file: "app/page.js", line: 9)
+
+      expect(query.references(target: "name:toast")).to include("app/page.js:9")
+      expect(query.impact(target: "name:toast")).to include("js:app/page.js#go")
+      expect(query.path(from: "js:app/page.js#go", to: "name:toast")).to include("calls_unresolved")
+    end
+
+    it "says so when a kind only exists because something uses it, and still reports the spec-only ones" do
+      graph.add_node("flag:live", kind: :flag, name: "live", lang: nil)
+      graph.add_node("flag:tested", kind: :flag, name: "tested", lang: nil)
+      graph.add_edge("rb:Caller#go", "flag:live", :uses_flag, file: "app/caller.rb", line: 1)
+      graph.add_edge("spec:spec/a_spec.rb", "flag:tested", :uses_flag, file: "spec/a_spec.rb", line: 1)
+
+      result = query.unused(kind: "flag")
+
+      expect(result).to include("only known from their uses", "spec-only:", "flag:tested")
+      expect(result).not_to include("flag:live")
+    end
+
+    it "shows the overrides of a method instead of an inheritance chain" do
+      graph.add_node("rb:Child#run", kind: :method, name: "run", lang: :ruby, file: "app/child.rb", line: 2, owner: "Child")
+      graph.add_edge("rb:Child#run", "rb:Base#run", :overrides)
+
+      expect(query.hierarchy(target: "rb:Base#run")).to eq "overridden by (1):\n  rb:Child#run  (app/child.rb:2)"
+      expect(query.hierarchy(target: "rb:Child#run")).to eq "overrides:\n  rb:Base#run  (app/base.rb:2)"
+    end
+
+    it "shows what holds a node of any other kind, and what it holds" do
+      table("bases", "label")
+
+      expect(query.hierarchy(target: "db:bases.label")).to eq "inside:\n  db:bases  (db/schema.rb:1)"
+      expect(query.hierarchy(target: "db:bases")).to eq "contains (1):\n  db:bases.label  (db/schema.rb:2)"
+    end
+
+    it "counts a module used only for its constants as used" do
+      graph.add_node("rb:Limits", kind: :module, name: "Limits", lang: :ruby, file: "app/limits.rb", line: 1)
+      graph.add_node("rb:Limits::MAX", kind: :constant, name: "Limits::MAX", lang: :ruby, file: "app/limits.rb", line: 2)
+      graph.add_edge("rb:Limits", "rb:Limits::MAX", :contains)
+      graph.add_edge("rb:Caller#go", "rb:Limits::MAX", :references, file: "app/caller.rb", line: 4)
+
+      expect(query.unused(kind: "module")).to start_with("0 with no references")
+    end
+
+    it "keeps a file alive through a used module that also nests another" do
+      graph.add_node("file:app/tools.rb", kind: :file, name: "app/tools.rb", lang: :ruby, file: "app/tools.rb", line: 1)
+      graph.add_node("rb:Tools", kind: :module, name: "Tools", lang: :ruby, file: "app/tools.rb", line: 1)
+      graph.add_node("rb:Tools.fix", kind: :method, name: "fix", lang: :ruby, file: "app/tools.rb", line: 2, owner: "Tools", singleton: true)
+      graph.add_node("rb:Tools::Diff", kind: :module, name: "Tools::Diff", lang: :ruby, file: "app/tools/diff.rb", line: 2)
+      graph.add_node("rb:Tools::KEYS", kind: :constant, name: "Tools::KEYS", lang: :ruby, file: "app/tools.rb", line: 3)
+      %w[rb:Tools.fix rb:Tools::Diff rb:Tools::KEYS].each { graph.add_edge("rb:Tools", it, :contains) }
+      graph.add_edge("rb:Caller#go", "rb:Tools", :references, file: "app/caller.rb", line: 4)
+
+      expect(query.unused(kind: "file")).to start_with("0 with no references")
+    end
+
+    it "counts a store entry mounted under two names as one" do
+      %w[load cart/load].each { graph.add_node("vuex:action:#{it}", kind: :vuex_action, name: it, lang: :js, file: "app/cart.js", line: 2) }
+      graph.add_edge("js:app/page.js#go", "vuex:action:cart/load", :dispatches, file: "app/page.js", line: 3)
+
+      expect(query.unused(kind: "vuex_action")).to start_with("0 with no references")
+    end
+
+    it "doesn't call something spec-only when it's also vouched for by a name in the app" do
+      table("bases", "settings")
+      graph.add_edge("spec:spec/base_spec.rb", "db:bases.settings", :writes_column, file: "spec/base_spec.rb", line: 3)
+      graph.word_sites["settings"] = [["app/base.rb", 2]]
+
+      expect(query.unused(kind: "column")).to include("name-only:\n  db:bases.settings (1 name-only sites)")
+    end
+
+    it "leaves out a concern's ClassMethods, which Rails extends by name" do
+      graph.add_node("rb:Trackable", kind: :module, name: "Trackable", lang: :ruby, file: "app/trackable.rb", line: 1, concern: true)
+      graph.add_node("rb:Trackable::ClassMethods", kind: :module, name: "Trackable::ClassMethods", lang: :ruby, file: "app/trackable.rb", line: 3)
+      graph.add_edge("rb:Trackable", "rb:Trackable::ClassMethods", :contains)
+
+      expect(query.unused(kind: "module")).to start_with("0 with no references")
+    end
+
+    it "leaves out a file that does its work when it loads" do
+      graph.add_node("file:lib/patch.rb", kind: :file, name: "lib/patch.rb", lang: :ruby, file: "lib/patch.rb", line: 1)
+      graph.add_node("rb:Patch", kind: :module, name: "Patch", lang: :ruby, file: "lib/patch.rb", line: 1)
+      graph.add_edge("file:lib/patch.rb", "rb:Patch", :references, file: "lib/patch.rb", line: 5)
+
+      expect(query.unused(kind: "file")).to start_with("0 with no references")
+    end
+
+    it "leaves out the tables Rails ships and the views its gems look up" do
+      table("active_storage_blobs")
+      table("action_text_rich_texts")
+      %w[active_storage/blobs/_blob layouts/action_text/contents/_content layouts/turbo_rails/frame].each do |name|
+        graph.add_node("view:app/views/#{name}.html.erb", kind: :view, name:, lang: :ruby, file: "app/views/#{name}.html.erb", line: 1)
+      end
+
+      expect(query.unused(kind: "table")).to start_with("0 with no references")
+      expect(query.unused(kind: "view")).to start_with("0 with no references")
+    end
   end
 
   describe "result limits" do

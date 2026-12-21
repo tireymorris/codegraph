@@ -188,6 +188,76 @@ RSpec.describe Codegraph::Ruby::Linker do
     expect(call_confidence("spec:spec/models/order_spec.rb", "rb:Order#owner_name")).to eq(:inferred)
   end
 
+  context "with a script in a template" do
+    let(:sources) { super().merge("app/views/orders/refresh.js.erb" => "<%= 1 %>\n$.ajax({\n  url: Routes.order_path('<%= 1 %>')\n});\n") }
+
+    it "links the template to the routes its script asks js-routes for" do
+      expect(graph.out_edges("view:app/views/orders/refresh.js.erb", type: :uses_route).map { it.values_at(:to, :line) }).to eq [["route:GET /orders/:id(.:format)", 3]]
+    end
+  end
+
+  context "with a layout picked by a method" do
+    let(:sources) do
+      super().merge(
+        "app/views/layouts/plain.html.erb" => "<%= yield %>\n", "app/views/layouts/forgotten.html.erb" => "<%= yield %>\n",
+        "app/controllers/orders_controller.rb" => "class OrdersController\n  def show = render(layout: pick)\n  def pick = \"plain\"\nend\n"
+      )
+    end
+
+    it "doesn't call a layout unused when code spells its name" do
+      definite, possible = Codegraph::Query.new(graph).unused(kind: "view").split("name-only:")
+
+      expect(definite).to include("layouts/forgotten")
+      expect(definite).not_to include("layouts/plain")
+      expect(possible).to include("layouts/plain")
+    end
+  end
+
+  context "with routes that share options" do
+    let(:routes) { "Rails.application.routes.draw do\n  with_options only: :show do\n    resources :orders\n  end\nend\n" }
+
+    it "draws the routes inside with_options" do
+      expect(graph.nodes.keys.grep(/\Aroute:/)).to eq ["route:GET /orders/:id(.:format)"]
+    end
+  end
+
+  context "with Devise routes inside a module scope" do
+    let(:routes) { "Rails.application.routes.draw do\n  scope module: :auth do\n    devise_for :users\n  end\nend\n" }
+    let(:sources) { super().merge("app/models/user.rb" => "class User < ApplicationRecord\n  devise :database_authenticatable, :recoverable\nend\n") }
+
+    it "sends them to the controllers in that module" do
+      controllers = graph.nodes.values.select { it[:kind] == :route }.map { it[:props][:controller] }.uniq
+
+      expect(controllers).to contain_exactly("auth/sessions", "auth/passwords")
+    end
+  end
+
+  context "with a scope that filters on a column" do
+    let(:sources) { super().merge("app/models/user.rb" => "class User < ApplicationRecord\n  scope :reachable, -> { where(email: nil) }\nend\n") }
+
+    it "counts the scope as reading the column" do
+      expect(graph.in_edges("db:users.email", type: :reads_column).map { it.values_at(:file, :line) }).to eq [["app/models/user.rb", 2]]
+    end
+  end
+
+  context "with columns that only appear as symbols" do
+    let(:schema) { %(ActiveRecord::Schema[7.2].define(version: 1) do\n  create_table "users" do |t|\n    t.string "nickname"\n    t.string "retired"\n  end\nend\n) }
+    let(:sources) do
+      {
+        "app/models/user.rb" => "class User < ActiveRecord::Base\n  self.ignored_columns += %i[retired]\nend\n",
+        "app/controllers/users_controller.rb" => "class UsersController\n  def user_params = params.permit(:nickname)\nend\n"
+      }
+    end
+
+    it "separates a column named elsewhere from one the model ignores" do
+      definite, possible = Codegraph::Query.new(graph).unused(kind: "column").split("name-only:")
+
+      expect(definite).to include("db:users.retired")
+      expect(definite).not_to include("db:users.nickname")
+      expect(possible).to include("db:users.nickname")
+    end
+  end
+
   it "reports unreferenced methods as unused" do
     unused = Codegraph::Query.new(graph).unused(path_prefix: "app/models")
 
