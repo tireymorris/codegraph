@@ -407,4 +407,122 @@ RSpec.describe Codegraph::Ruby::Linker do
       expect(sources_of("rb:Current#pdf?")).to include(["rb:Exporter#pdf", :calls])
     end
   end
+
+  describe "facts checked against a booted Rails app" do
+    let(:schema) do
+      <<~RUBY
+        ActiveRecord::Schema[7.2].define(version: 1) do
+          create_table "app_ledger_entries" do |t|
+            t.string "memo"
+          end
+          create_table "trips" do |t|
+            t.string "title"
+          end
+        end
+      RUBY
+    end
+    let(:routes) do
+      <<~RUBY
+        Rails.application.routes.draw do
+          post "notes", to: "first#create"
+          post "notes", to: "second#create"
+        end
+      RUBY
+    end
+    let(:sources) do
+      {
+        "app/models/application_record.rb" => "class ApplicationRecord < ActiveRecord::Base\n  self.abstract_class = true\nend\n",
+        "app/models/trip.rb" => <<~RUBY,
+          class Trip < ApplicationRecord
+            include Titled
+            has_many :bookings
+            has_many :travelers, through: :bookings, source: :client
+            has_many :homes, through: :travelers
+            def label = title
+            UNKNOWN.call.each { |name| define_method(name) { label } }
+          end
+        RUBY
+        "app/controllers/notes_controller.rb" => "class NotesController < ApplicationController\n  def create = nil\nend\n",
+        "app/views/notes/create.js" => "window.location.reload();\n",
+        "app/views/notes/unused.js" => "window.location.reload();\n",
+        "app/models/titled.rb" => "module Titled\n  def title = super.upcase\nend\n",
+        "app/models/booking.rb" => "class Booking < ApplicationRecord\n  belongs_to :client\nend\n",
+        "app/models/client.rb" => "class Client < ApplicationRecord\n  has_many :homes\nend\n",
+        "app/models/home.rb" => "class Home < ApplicationRecord\nend\n",
+        "app/models/ledger.rb" => "module Ledger\n  def self.table_name_prefix\n    'app_ledger_'\n  end\nend\n",
+        "app/models/ledger/entry.rb" => "module Ledger\n  class Entry < ApplicationRecord\n  end\nend\n",
+        "app/helpers/mixins.rb" => "module Shared\nend\nmodule Extra\n  include Shared\nend\nmodule Late\nend\n",
+        "app/services/base.rb" => "class Base\n  include Shared\nend\n",
+        "app/services/child.rb" => <<~RUBY,
+          class Child < Base
+            include Extra, Late
+            NAMES = %w[red blue].freeze
+            class << self
+              include Shared
+              attr_reader :registry
+              NAMES.each { |name| define_method("paint_\#{name}!") { name } }
+            end
+            Palette::TONES.each_key { |tone| define_method(tone) { tone } }
+            class_attribute :limit
+
+            protected
+            attr_reader :secret
+            def initialize = @secret = 1
+            private attr_reader :hidden
+          end
+        RUBY
+        "app/services/palette.rb" => "module Palette\n  TONES = { warm: 1, cold: 2 }.freeze\nend\n",
+        "app/controllers/application_controller.rb" => "class ApplicationController < ActionController::Base\n  def locale = 1\nend\n",
+        "app/controllers/sessions_controller.rb" => "class SessionsController < Devise::SessionsController\nend\n"
+      }
+    end
+
+    def prop(id, key) = graph.node(id)&.dig(:props, key)
+
+    it "types has_many through: associations by their source" do
+      expect(prop("rb:Trip#travelers", :returns)).to include("Client")
+      expect(prop("rb:Trip#homes", :returns)).to include("Home")
+      expect(edge?("rb:Trip", "rb:Client", :association)).to be(true)
+    end
+
+    it "uses the namespace's table_name_prefix" do
+      expect(prop("rb:Ledger::Entry", :table)).to eq "app_ledger_entries"
+    end
+
+    it "orders ancestors as Ruby does and keeps singleton includes out of them" do
+      expect(prop("rb:Child", :ancestors)).to eq %w[Extra Late Base Shared]
+    end
+
+    it "gives Devise controllers the app's ApplicationController" do
+      expect(prop("rb:SessionsController", :ancestors)).to include("ApplicationController")
+    end
+
+    it "tracks visibility of generated readers and constructors" do
+      expect(prop("rb:Child#secret", :visibility)).to eq :protected
+      expect(prop("rb:Child#hidden", :visibility)).to eq :private
+      expect(prop("rb:Child#initialize", :visibility)).to eq :private
+    end
+
+    it "defines methods made by class << self readers, class_attribute and define_method loops" do
+      expect(%w[rb:Child.registry rb:Child.limit? rb:Child.paint_red! rb:Child.paint_blue! rb:Child#warm rb:Child#cold].reject { graph.node?(it) }).to eq []
+    end
+
+    it "prefers an included module's method to the column it overrides" do
+      expect(graph.in_edges("rb:Titled#title", type: :calls).pluck(:from)).to include("rb:Trip#label")
+    end
+
+    it "makes no method for a name it can't work out" do
+      expect(graph.nodes.keys.grep(/__expr__/)).to eq []
+      expect(graph.edges.flat_map { it.values_at(:from, :to) }.grep(/__expr__/)).to eq []
+    end
+
+    it "indexes templates that aren't ERB" do
+      expect(edge?("rb:NotesController#create", "view:app/views/notes/create.js", :renders)).to be(true)
+      expect(graph.node?("view:app/views/notes/unused.js")).to be(true)
+    end
+
+    it "describes a route declared twice by the declaration Rails serves" do
+      expect(prop("route:POST /notes(.:format)", :controller)).to eq "first"
+    end
+  end
 end

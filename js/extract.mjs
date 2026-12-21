@@ -773,8 +773,9 @@ class ScriptExtractor {
       node = node.arguments[0];
     }
     if (node?.type !== "ObjectExpression") return;
-    if (this.looksLikeVuexModule(node)) this.collectVuexModule(node, key);
-    else if (this.looksLikeOptions(node)) this.collectOptions(node, key, false);
+    const isOptions = !this.looksLikeVuexModule(node) && this.looksLikeOptions(node);
+    if (isOptions) this.collectOptions(node, key, false);
+    else if (this.looksLikeVuexModule(node)) this.collectVuexModule(node, key);
     for (const prop of node.properties) {
       if (prop.type === "SpreadElement") continue;
       const name = keyName(prop);
@@ -792,7 +793,7 @@ class ScriptExtractor {
             }
           : {};
         this.addDecl(childKey, name, "variable", prop, key, extra);
-        this.collectValue(prop.value, childKey, depth + 1);
+        if (!isOptions || !["computed", "methods", "watch"].includes(name)) this.collectValue(prop.value, childKey, depth + 1);
       } else if (/^[A-Z][A-Z0-9_]*$/.test(name) && literalString(prop.value) !== null) {
         this.addDecl(childKey, name, "variable", prop, key, {
           value: literalString(prop.value),
@@ -1045,7 +1046,7 @@ class ScriptExtractor {
     this.handled.add(call);
     for (const usage of this.mappedEntries(call, helper)) {
       this.facts.vuex.usages.push({ ...usage, from: null });
-      if (addMember)
+      if (addMember && usage.alias)
         addMember(usage.alias, usage.node, {
           kind: usage.kind,
           key: usage.key,
@@ -1808,34 +1809,29 @@ class TemplateExtractor {
         return;
       }
     }
-    walkNode(
-      ast,
-      null,
-      (node, parent, scope) => {
-        if (node.type === "CallExpression" || node.type === "OptionalCallExpression") {
-          const chain = memberChain(node.callee);
-          const last = chain.at(-1);
-          const localModule = null;
-          const handled = this.script.recordSpecialCall({
-            node,
-            chain,
-            last,
-            args: node.arguments,
-            from: "#template",
-            line,
-            binding: null,
-            localModule,
-            template: true,
-          });
-          if (handled) {
-            node.arguments.forEach((a) => walkNode(a, node, (n, p, s) => this.visitTemplateNode(n, p, s, line), scope));
-            return false;
-          }
-        }
-        return this.visitTemplateNode(node, parent, scope, line);
-      },
-      locals,
-    );
+    walkNode(ast, null, (node, parent, scope) => this.visitTemplateExpression(node, parent, scope, line), locals);
+  }
+
+  visitTemplateExpression(node, parent, scope, line) {
+    if (node.type === "CallExpression" || node.type === "OptionalCallExpression") {
+      const chain = memberChain(node.callee);
+      const handled = this.script.recordSpecialCall({
+        node,
+        chain,
+        last: chain.at(-1),
+        args: node.arguments,
+        from: "#template",
+        line,
+        binding: null,
+        localModule: null,
+        template: true,
+      });
+      if (handled) {
+        node.arguments.forEach((a) => walkNode(a, node, (n, p, s) => this.visitTemplateExpression(n, p, s, line), scope));
+        return false;
+      }
+    }
+    return this.visitTemplateNode(node, parent, scope, line);
   }
 
   visitTemplateNode(node, parent, scope, line) {

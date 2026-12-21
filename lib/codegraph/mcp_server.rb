@@ -106,7 +106,10 @@ module Codegraph
     end
 
     def refresh(force: false)
-      return build_note(@indexer.build) if force
+      if force
+        build_note(@indexer.build)
+        return nil
+      end
 
       if @graph.nil?
         @graph = @indexer.load_or_build

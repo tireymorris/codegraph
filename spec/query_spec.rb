@@ -165,4 +165,50 @@ RSpec.describe Codegraph::Query do
       expect("#{definite}#{spec_only}").not_to include("rb:Live")
     end
   end
+
+  describe "questions with a misleading answer" do
+    let(:query) do
+      graph = Codegraph::Graph.new
+      graph.add_node("route:GET /trips/:id(.:format)", kind: :route, name: "GET /trips/:id(.:format)", lang: :ruby)
+      graph.add_node("rb:Trip", kind: :class, name: "Trip", lang: :ruby, file: "app/trip.rb", line: 1)
+      graph.add_node("rb:Trip#title", kind: :method, name: "title", lang: :ruby, file: "app/trip.rb", line: 2)
+      graph.add_node("rb:Page#show", kind: :method, name: "show", lang: :ruby, file: "app/page.rb", line: 2)
+      graph.add_edge("rb:Trip", "rb:Trip#title", :contains)
+      graph.add_edge("rb:Page#show", "rb:Trip#title", :calls, file: "app/page.rb", line: 3)
+      described_class.new(graph)
+    end
+
+    it "rejects kinds, edge types, directions and blank searches it doesn't know" do
+      expect { query.unused(kind: "klass") }.to raise_error(ArgumentError, /klass.*class/)
+      expect { query.search(query: "trip", kind: "klass") }.to raise_error(ArgumentError, /klass/)
+      expect { query.references(target: "rb:Trip", types: ["calling"]) }.to raise_error(ArgumentError, /calling.*calls/)
+      expect { query.traverse(start: "rb:Trip", direction: "sideways") }.to raise_error(ArgumentError, /sideways/)
+      expect { query.search(query: " ") }.to raise_error(ArgumentError)
+    end
+
+    it "accepts a numeric string as a limit and rejects other limits" do
+      expect(query.search(query: "t", limit: "1")).to include("(limit 1)")
+      expect(query.traverse(start: "rb:Trip", limit: "0")).to include("(limit 0)")
+      expect { query.search(query: "t", limit: -1) }.to raise_error(ArgumentError, /limit/)
+      expect { query.traverse(start: "rb:Trip", limit: "few") }.to raise_error(ArgumentError, /limit/)
+    end
+
+    it "outlines a file given as a ./ or absolute path" do
+      expect(query.outline(file: "./app/trip.rb")).to include("rb:Trip#title")
+      expect(query.outline(file: File.join(Dir.pwd, "app/trip.rb"))).to include("rb:Trip#title")
+    end
+
+    it "finds a route without its format suffix" do
+      expect(query.describe(target: "route:GET /trips/:id")).to include("(.:format)")
+      expect(query.describe(target: "GET /trips/:id")).to include("(.:format)")
+    end
+
+    it "doesn't count a class's own members as its dependents" do
+      expect(query.impact(target: "rb:Trip")).to include("1 dependent node(s)", "rb:Page#show")
+    end
+
+    it "says when both ends of a path are the same node" do
+      expect(query.path(from: "rb:Trip", to: "rb:Trip")).to include("same node")
+    end
+  end
 end

@@ -184,9 +184,10 @@ module Codegraph
         @route_helpers = {}
         @routes.each do |route|
           id = "route:#{route[:verb]} #{route[:path]}"
-          @graph.add_node(id, kind: :route, name: "#{route[:verb]} #{route[:path]}", lang: :ruby, file: route[:file], line: route[:line],
-                              verb: route[:verb], path: route[:path], helper: route[:helper], controller: route[:controller],
-                              action: route[:action], mount: route[:mount])
+          props = { verb: route[:verb], path: route[:path], helper: route[:helper], controller: route[:controller], action: route[:action], mount: route[:mount] }
+          # Rails serves the first of two routes with the same verb and path.
+          props = {} if @graph.node?(id)
+          @graph.add_node(id, kind: :route, name: "#{route[:verb]} #{route[:path]}", lang: :ruby, file: route[:file], line: route[:line], **props)
           @route_helpers[route[:helper]] ||= id if route[:helper]
           next unless route[:controller] && route[:action]
 
@@ -525,7 +526,7 @@ module Codegraph
       def emit_templates
         return unless @views
 
-        @view_contexts.each_key { |file| @graph.add_node(view_id(file), kind: :view, name: @views.logical_path(file), lang: :erb, file:, line: 1) }
+        @views.template_files.each { |file| @graph.add_node(view_id(file), kind: :view, name: @views.logical_path(file), lang: :erb, file:, line: 1) }
         emit_route_templates
         @program.decls.each_key do |qname|
           next unless qname.end_with?("Controller", "Mailer") && @program.class?(qname)
@@ -693,7 +694,7 @@ module Codegraph
         return unless line
 
         @lambda_index ||= {}
-        index = @lambda_index[file] ||= @facts[file][:dsl].select { LAMBDA_DSL.include?(it[:name]) && it[:end_line] && it[:args].first.is_a?(Symbol) }
+        index = @lambda_index[file] ||= @facts[file][:dsl].select { LAMBDA_DSL.include?(it[:name]) && it[:end_line] && it[:args].first.is_a?(Symbol) && it[:args].first != :__expr__ }
         dsl = index.find { it[:scope] == scope_id && it[:line] < line && line <= it[:end_line] }
         return unless dsl
 

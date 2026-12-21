@@ -172,4 +172,34 @@ RSpec.describe Codegraph::JS::Indexer do
       expect(called).to eq [["name:reset", 3]]
     end
   end
+
+  describe "graph integrity" do
+    let(:sources) do
+      {
+        "app/javascript/markup.js" => "export default { computed: { fees() { return this.format(1); } }, methods: { format(x) { return x; } } };\n",
+        "app/javascript/form.vue" => <<~VUE
+          <template><p v-html="$t('form.note_html', { status: $t('form.status') })" @click="$emit('done', $t('form.saved'))">{{ title }}</p></template>
+          <script>
+          import { mapFields } from "vuex-map-fields";
+          export default { computed: { ...mapFields(["title"]) } };
+          </script>
+        VUE
+      }
+    end
+
+    it "starts every mixin edge at a node that exists" do
+      expect(graph.edges.pluck(:from).reject { graph.node?(it) }).to eq []
+      expect(graph.in_edges("js:app/javascript/markup.js#default.format").pluck(:from)).to include("js:app/javascript/markup.js#default.fees")
+    end
+
+    it "records calls nested in another call's arguments in a template" do
+      keys = graph.edges.select { it[:from] == "vue:app/javascript/form.vue" && it[:type] == :translates }.pluck(:to)
+
+      expect(keys).to contain_exactly("i18n:form.note_html", "i18n:form.status", "i18n:form.saved")
+    end
+
+    it "doesn't invent a member for the getField getter" do
+      expect(graph.nodes.keys.grep(/undefined/)).to eq []
+    end
+  end
 end

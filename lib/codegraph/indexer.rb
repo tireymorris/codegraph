@@ -19,7 +19,7 @@ module Codegraph
   # files; linking is whole-program (a few seconds) because one edit can change resolution anywhere.
   class Indexer
     RUBY_GLOB = "{app,lib,config,spec,test,exe,bin}/**/*.{rb,rake,jbuilder}"
-    WATCH_GLOBS = [RUBY_GLOB, "app/views/**/*.erb", "db/schema.rb", "app/javascript/**/*.{js,mjs,ts,vue}", "app/assets/javascripts/**/*.js",
+    WATCH_GLOBS = [RUBY_GLOB, "app/views/**/*.{erb,builder,js,html}", "db/schema.rb", "app/javascript/**/*.{js,mjs,ts,vue}", "app/assets/javascripts/**/*.js",
                    "{spec,src,js,lib,test}/**/*.{js,mjs,ts,vue}", Rails::Locales::GLOB].freeze
     CACHE_VERSION = Digest::SHA256.hexdigest(Dir[File.join(__dir__, "**/*.{rb,mjs}"), File.join(__dir__, "../../js/*.mjs")].sort.map { File.read(it) }.join)
 

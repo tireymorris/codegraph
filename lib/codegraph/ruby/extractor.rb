@@ -15,6 +15,9 @@ module Codegraph
         find_in_batches in_batches each_cons uniq_by to_h index_with many? one? delete_if keep_if take_while
         drop_while sum_by find_all
       ].freeze
+      KEY_ITERATORS = (ELEMENT_ITERATORS + %i[each_key each_pair]).freeze
+      ALWAYS_PRIVATE = %w[initialize initialize_copy initialize_dup initialize_clone respond_to_missing?].freeze
+      ATTR_MACROS = %i[attr_reader attr_writer attr_accessor].freeze
       SELF_YIELDERS = %i[tap then yield_self with_lock].freeze
       FACTORY_METHODS = %i[create build build_stubbed create_list build_list build_stubbed_list].freeze
       SEND_METHODS = %i[send public_send __send__ try try!].freeze
@@ -60,7 +63,7 @@ module Codegraph
       }.freeze
       KEY_LITERAL = /\A[a-z_][\w-]*(\.[\w-]+)+\z/
 
-      Context = Struct.new(:scope, :method_index, :singleton, :env, :view, :sclass, :class_methods, :factory, :symbol_params, keyword_init: true) do
+      Context = Struct.new(:scope, :method_index, :singleton, :env, :view, :sclass, :class_methods, :factory, :symbol_params, :loops, keyword_init: true) do
         def with(**changes) = Context.new(**to_h, **changes)
       end
 
@@ -136,7 +139,7 @@ module Codegraph
         index = @facts[:methods].size
         @facts[:methods] << {
           scope: ctx.scope, name: node.name.to_s, singleton:, line: node.location.start_line,
-          end_line: node.location.end_line, visibility: current_visibility(ctx, singleton),
+          end_line: node.location.end_line, visibility: !singleton && ALWAYS_PRIVATE.include?(node.name.to_s) ? :private : current_visibility(ctx, singleton),
           params: param_names(node.parameters), returns: nil, class_methods_block: ctx.class_methods
         }
         @facts[:methods] << @facts[:methods][index].merge(singleton: false, visibility: :private) if module_function
@@ -144,6 +147,8 @@ module Codegraph
         visit(node.parameters, body_ctx)
         visit(node.body, body_ctx)
         @facts[:methods][index][:returns] = return_type(node.body, body_ctx)
+        prefix = node.body&.child_nodes&.last if node.name == :table_name_prefix
+        @facts[:dsl] << { scope: ctx.scope, name: "table_name_prefix=", args: [prefix.unescaped], line: node.location.start_line } if prefix.is_a?(Prism::StringNode)
         node.name
       end
 
@@ -183,7 +188,9 @@ module Codegraph
         params.drop(1).each { env[it] ||= [:named, it] }
         params.first && (env[params.first] ||= [:named, params.first])
         symbols = ELEMENT_ITERATORS.include?(node.name) && params.first && symbol_list(node.receiver)
-        visit(block.body, ctx.with(env:, symbol_params: symbols ? { **(ctx.symbol_params || {}), params.first.to_s => symbols } : ctx.symbol_params))
+        items = KEY_ITERATORS.include?(node.name) && params.first && loop_items(node.receiver, ctx)
+        loops = items ? { **(ctx.loops || {}), params.first.to_s => items } : ctx.loops
+        visit(block.body, ctx.with(env:, loops:, symbol_params: symbols ? { **(ctx.symbol_params || {}), params.first.to_s => symbols } : ctx.symbol_params))
       end
 
       def visit_block_node(node, ctx) = visit(node.body, ctx.with(env: ctx.env.dup))
@@ -199,9 +206,10 @@ module Codegraph
         args = node.arguments&.arguments || []
         case name
         when :include, :extend, :prepend
-          args.each do |arg|
+          kind = ctx.sclass && !ctx.class_methods ? :extend : name
+          args.reverse_each do |arg|
             ref = const_ref(arg, ctx)
-            ref ? @facts[:mixins] << { scope: ctx.scope, kind: name, const: ref, line: node.location.start_line } : visit(arg, ctx)
+            ref ? @facts[:mixins] << { scope: ctx.scope, kind:, const: ref, line: node.location.start_line } : visit(arg, ctx)
             visit_const_ref(arg, ctx) if ref
           end
         when *VISIBILITY
@@ -213,7 +221,8 @@ module Codegraph
         else
           @facts[:dsl] << {
             scope: ctx.scope, singleton: ctx.singleton, name: name.to_s, args: args.map { literal(it, ctx) },
-            line: node.location.start_line, end_line: node.location.end_line, block: !node.block.nil?, sclass: ctx.sclass
+            line: node.location.start_line, end_line: node.location.end_line, block: !node.block.nil?, sclass: ctx.sclass,
+            visibility: current_visibility(ctx, false), loop: (loop_names(args.first, ctx) if name == :define_method)
           }
           record_string(:layout, args.first.unescaped, node, ctx) if name == :layout && args.first.is_a?(Prism::StringNode)
           record_raw_call(name.to_s, [:self], node, ctx)
@@ -239,16 +248,23 @@ module Codegraph
         args.each do |arg|
           if arg.is_a?(Prism::DefNode)
             name = visit_def(arg, ctx)
-            apply_visibility(ctx.scope, name.to_s, node.name)
+            apply_visibility(ctx.scope, name.to_s, node.name, ctx)
           else
-            Array(literal(arg, ctx)).each { apply_visibility(ctx.scope, it.to_s, node.name) }
             visit(arg, ctx)
+            names = ATTR_MACROS.include?(arg.try(:name)) ? attr_names(arg) : Array(literal(arg, ctx))
+            names.each { apply_visibility(ctx.scope, it.to_s, node.name, ctx) }
           end
         end
       end
 
-      def apply_visibility(scope, name, visibility)
-        @facts[:dsl] << { scope:, singleton: true, name: visibility.to_s, args: [name], line: nil, block: false }
+      def apply_visibility(scope, name, visibility, ctx)
+        @facts[:dsl] << { scope:, singleton: true, name: visibility.to_s, args: [name], line: nil, block: false, sclass: ctx.sclass }
+      end
+
+      def attr_names(node)
+        names = (node.arguments&.arguments || []).grep(Prism::SymbolNode).map(&:unescaped)
+        readers = node.name == :attr_writer ? [] : names
+        readers + (node.name == :attr_reader ? [] : names.map { "#{it}=" })
       end
 
       def visit_spec_group(node, ctx)
@@ -315,7 +331,8 @@ module Codegraph
         else
           (@const_symbols ||= {})[name] = symbol_list(value) if symbol_list(value)
           @facts[:consts] << {
-            scope: ctx.scope, name:, line: node.location.start_line, value: type_of(value, ctx), literal: literal(value, ctx)
+            scope: ctx.scope, name:, line: node.location.start_line, value: type_of(value, ctx), literal: literal(value, ctx),
+            items: loop_items(value, ctx)
           }
           visit(value, ctx)
         end
@@ -418,6 +435,40 @@ module Codegraph
           end
         end
         keys.presence && { keys:, write: READ_ONLY_COLUMN_METHODS.exclude?(node.name) }
+      end
+
+      # The values a block parameter takes: { names:, const:, except: }, where const is resolved once every file is known.
+      def loop_items(node, ctx)
+        case node
+        when Prism::ArrayNode
+          names = node.elements.map { literal(it, ctx) }
+          { names: names.map(&:to_s) } if names.all? { it.is_a?(String) || (it.is_a?(Symbol) && it != :__expr__) }
+        when Prism::HashNode
+          keys = node.elements.map { literal(it.key, ctx) if it.is_a?(Prism::AssocNode) }
+          { names: keys.map(&:to_s) } if keys.all? { it.is_a?(String) || (it.is_a?(Symbol) && it != :__expr__) }
+        when Prism::ConstantReadNode, Prism::ConstantPathNode then { const: const_ref(node, ctx) }
+        when Prism::CallNode
+          return unless node.receiver
+          return loop_items(node.receiver, ctx) if %i[freeze keys uniq].include?(node.name)
+          return unless %i[excluding without].include?(node.name)
+
+          items = loop_items(node.receiver, ctx)
+          items&.merge(except: Array(items[:except]) + node.arguments.arguments.flat_map { literal(it, ctx) }.map(&:to_s))
+        end
+      end
+
+      # `define_method("paint_#{name}!")` inside a loop: the loop's items and the text around the name.
+      def loop_names(node, ctx)
+        parts = node.respond_to?(:parts) ? node.parts : [node]
+        parts = parts.map { it.is_a?(Prism::EmbeddedStatementsNode) ? it.statements&.body&.first : it }
+        variables, texts = parts.partition { !it.is_a?(Prism::StringNode) }
+        variable = variables.first
+        variable = variable.receiver if variable.is_a?(Prism::CallNode) && %i[to_s to_sym].include?(variable.name)
+        items = variables.one? && variable.is_a?(Prism::LocalVariableReadNode) && ctx.loops&.[](variable.name.to_s)
+        return unless items
+
+        position = parts.index(variables.first)
+        { items:, prefix: texts.first(position).map(&:unescaped).join, suffix: texts.drop(position).map(&:unescaped).join }
       end
 
       # `%i[a b]`, `[:a, :b].freeze`, or a constant in this file holding one — names a block parameter can take.

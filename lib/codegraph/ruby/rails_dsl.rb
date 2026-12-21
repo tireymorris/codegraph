@@ -26,6 +26,7 @@ module Codegraph
         @models = {}
         @tables = {}
         @explicit_tables = {}
+        @table_prefixes = {}
         @abstract = Set.new
         load_inflections
       end
@@ -63,16 +64,19 @@ module Codegraph
       def apply_fact(owner, fact)
         name = fact[:name]
         args = fact[:args]
-        symbols = args.select { it.is_a?(Symbol) || it.is_a?(String) }.map(&:to_s)
+        symbols = args.select { (it.is_a?(Symbol) && it != :__expr__) || it.is_a?(String) }.map(&:to_s)
         options = args.last.is_a?(Hash) ? args.last : {}
         case name
         when *ASSOCIATIONS then association(owner, fact, name, symbols.first, options)
         when "scope" then generate(owner, :singleton, symbols.first, fact, :scope, rtype: [:relation, owner]) if symbols.first
         when "enum" then enum(owner, fact, args)
-        when "attr_accessor", "attr_reader", "attr_writer" then attrs(owner, fact, symbols, name, :instance)
+        when "attr_accessor", "attr_reader", "attr_writer"
+          attrs(owner, fact, symbols, name, fact[:sclass] ? :singleton : :instance, visibility: fact[:visibility] || :public)
         when "cattr_accessor", "mattr_accessor", "cattr_reader", "mattr_reader", "class_attribute", "thread_mattr_accessor"
           attrs(owner, fact, symbols, name.end_with?("reader") ? "attr_reader" : "attr_accessor", :singleton)
-          attrs(owner, fact, symbols, "attr_accessor", :instance) unless options[:instance_accessor] == false || options[:instance_reader] == false
+          instance = options[:instance_accessor] != false && options[:instance_reader] != false
+          attrs(owner, fact, symbols, "attr_accessor", :instance) if instance
+          predicates(owner, fact, symbols, instance) if name == "class_attribute" && options[:instance_predicate] != false
         when "attribute", "store_accessor", "attribute_method_suffix"
           attrs(owner, fact, symbols.drop(name == "store_accessor" ? 1 : 0), "attr_accessor", :instance)
         when "delegate" then delegate(owner, fact, symbols, options)
@@ -80,7 +84,8 @@ module Codegraph
         when "def_delegator" then delegate(owner, fact, [symbols[1]], { to: symbols.first&.to_sym })
         when "alias_method", "alias_attribute" then alias_method(owner, fact, symbols)
         when "define_method", "define_singleton_method"
-          generate(owner, name == "define_method" && !fact[:sclass] ? :instance : :singleton, symbols.first, fact, :define_method) if symbols.first
+          names = fact[:loop] ? looped_names(fact) : symbols.first(1)
+          names.each { generate(owner, name == "define_method" && !fact[:sclass] ? :instance : :singleton, it, fact, :define_method, visibility: fact[:visibility] || :public) }
         when "has_one_attached", "has_many_attached", "has_attached_file"
           symbols.first(1).each { attachment(owner, fact, it, name) }
         when "has_secure_token" then generate(owner, :instance, "regenerate_#{symbols.first || 'token'}", fact, :has_secure_token)
@@ -88,8 +93,11 @@ module Codegraph
           %w[authenticate password password=].each { generate(owner, :instance, it, fact, :has_secure_password) }
         when "accepts_nested_attributes_for"
           symbols.each { generate(owner, :instance, "#{it}_attributes=", fact, :nested_attributes) }
-        when "private", "protected", "public" then symbols.each { set_visibility(owner, it, name.to_sym) }
-        when "private_class_method" then nil
+        when "private", "protected", "public"
+          symbols.each { set_visibility(owner, fact[:sclass] ? :singleton : :instance, it, name.to_sym) }
+        when "private_class_method", "public_class_method"
+          symbols.each { set_visibility(owner, :singleton, it, name.split("_").first.to_sym) }
+        when "table_name_prefix=" then @table_prefixes[owner] = symbols.first
         when "table_name=", "self.table_name=" then @explicit_tables[owner] = symbols.first
         when "abstract_class=" then @abstract << owner if args.first == true
         end
@@ -115,15 +123,39 @@ module Codegraph
         end
       end
 
-      def association_target(_owner, fact, macro, name, options)
+      def association_target(owner, fact, macro, name, options)
         return polymorphic_host(name) if options[:polymorphic]
+        return through_target(owner, name, options) if options[:through]
 
         class_name = options[:class_name]
         class_name = class_name[:const][:path] if class_name.is_a?(Hash) && class_name[:const]
         class_name = nil unless class_name.is_a?(String)
         class_name ||= macro.start_with?("has_many", "has_and") ? name.singularize.camelize : name.camelize
+        return class_name if owner.include?("::") && owner.demodulize == class_name && @program.class?(class_name)
+
         qname, known = @program.resolve_const(class_name, fact[:file], fact[:scope])
         known ? qname : nil
+      end
+
+      def through_target(owner, name, options, seen = [])
+        return options[:source_type] if options[:source_type].is_a?(String)
+        return if seen.include?([owner, name])
+
+        host = associated_class(owner, options[:through].to_s, seen + [[owner, name]])
+        sources = options[:source] ? [options[:source].to_s] : [name.singularize, name]
+        host && sources.filter_map { associated_class(host, it, seen + [[owner, name]]) }.first
+      end
+
+      def associated_class(owner, name, seen)
+        @associations ||= dsl_by_owner.transform_values do |facts|
+          facts.select { ASSOCIATIONS.include?(it[:name]) }.index_by { it[:args].first.to_s }
+        end
+        declaring = @program.ancestors(owner).find { @associations.dig(it, name) }
+        return unless declaring
+
+        fact = @associations[declaring][name]
+        options = fact[:args].last.is_a?(Hash) ? fact[:args].last : {}
+        options[:through] ? through_target(declaring, name, options, seen) : association_target(declaring, fact, fact[:name], name, options)
       end
 
       # `belongs_to :changeable, polymorphic: true` is typed as the one class or concern declaring `has_many …, as: :changeable`.
@@ -181,11 +213,32 @@ module Codegraph
         "#{prefix}#{value}#{suffix}"
       end
 
-      def attrs(owner, fact, names, kind, side)
+      def attrs(owner, fact, names, kind, side, **extra)
         names.each do |name|
-          generate(owner, side, name, fact, :attr) unless kind == "attr_writer"
-          generate(owner, side, "#{name}=", fact, :attr) unless kind == "attr_reader"
+          generate(owner, side, name, fact, :attr, **extra) unless kind == "attr_writer"
+          generate(owner, side, "#{name}=", fact, :attr, **extra) unless kind == "attr_reader"
         end
+      end
+
+      def predicates(owner, fact, names, instance)
+        names.each do |name|
+          generate(owner, :singleton, "#{name}?", fact, :attr)
+          generate(owner, :instance, "#{name}?", fact, :attr) if instance
+        end
+      end
+
+      def looped_names(fact)
+        items, prefix, suffix = fact[:loop].values_at(:items, :prefix, :suffix)
+        (loop_items(items, fact[:file]) - Array(items[:except])).map { "#{prefix}#{it}#{suffix}" }
+      end
+
+      def loop_items(items, file, depth = 0)
+        return items[:names] if items[:names]
+        return [] if depth > 3
+
+        qname, known = @program.resolve_const(items[:const][:path], file, items[:const][:scope])
+        const = known && @program.consts[qname]
+        const && const[:items] ? loop_items(const[:items], const[:file], depth + 1) - Array(const[:items][:except]) : []
       end
 
       def delegate(owner, fact, names, options)
@@ -230,8 +283,8 @@ module Codegraph
         end
       end
 
-      def set_visibility(owner, name, visibility)
-        method = @program.methods.dig(owner, :instance, name)
+      def set_visibility(owner, side, name, visibility)
+        method = @program.methods.dig(owner, side, name)
         method[:visibility] = visibility if method
       end
 
@@ -262,6 +315,10 @@ module Codegraph
         return @explicit_tables[explicit] if explicit
 
         base = chain.last || qname
+        namespace = base.deconstantize
+        namespace = namespace.deconstantize until namespace.empty? || @table_prefixes.key?(namespace)
+        return "#{@table_prefixes[namespace]}#{base.demodulize.underscore.pluralize}" if namespace.present?
+
         guess = base.gsub("::", "").underscore.pluralize
         @schema_tables.key?(guess) ? guess : base.demodulize.underscore.pluralize
       end

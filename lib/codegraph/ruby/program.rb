@@ -11,6 +11,9 @@ module Codegraph
       Scope = Struct.new(:file, :id, :kind, :qname, :parent, :fact, keyword_init: true)
       Decl = Struct.new(:qname, :kind, :scopes, :superclass, :mixins, :consts, keyword_init: true)
 
+      # Rails defines these in a module below the ones the model includes, so an included method wins.
+      ATTRIBUTE_MODULES = %i[column association].freeze
+
       attr_reader :facts, :decls, :methods, :consts
 
       def initialize(facts_by_file)
@@ -74,9 +77,9 @@ module Codegraph
         return @ancestor_memo[qname] = [qname] unless decl
 
         mixins = decl.mixins.select { it[:qname] }
-        prepends = mixins.select { it[:kind] == :prepend }.reverse.flat_map { ancestors(it[:qname]) }
-        includes = mixins.select { it[:kind] == :include }.reverse.flat_map { ancestors(it[:qname]) }
-        superclass = decl.superclass ? ancestors(decl.superclass) : []
+        superclass = decl.superclass ? superclass_ancestors(decl.superclass) : []
+        prepends = mix_in(mixins.select { it[:kind] == :prepend }, [])
+        includes = mix_in(mixins.select { it[:kind] == :include }, superclass)
         @ancestor_memo[qname] = (prepends + [qname] + includes + superclass).uniq
       end
 
@@ -105,11 +108,17 @@ module Codegraph
       def lookup(qname, name, singleton:, after: nil)
         chain = singleton ? singleton_ancestors(qname) : ancestors(qname).map { [it, :instance] }
         chain = chain.drop(chain.index(after) + 1) if after && chain.index(after)
+        generated = nil
         chain.each do |owner, side|
+          return generated if generated && class?(owner)
+
           method = @methods.dig(owner, side, name)
-          return method if method
+          next unless method
+          return method unless ATTRIBUTE_MODULES.include?(method[:generated_by]) && class?(owner)
+
+          generated = method
         end
-        nil
+        generated
       end
 
       # `Current.user` reaches the instance method: CurrentAttributes forwards class calls to its instance.
@@ -131,6 +140,28 @@ module Codegraph
       end
 
       private
+      # Ruby skips a module the superclass already has, and inserts the rest right after the class.
+      def mix_in(mixins, inherited)
+        mixins.each_with_object([]) do |mixin, chain|
+          position = 0
+          ancestors(mixin[:qname]).each do |name|
+            if (index = chain.index(name))
+              position = index + 1
+            elsif inherited.exclude?(name)
+              chain.insert(position, name)
+              position += 1
+            end
+          end
+        end
+      end
+
+      # Devise controllers inherit from the app's ApplicationController (`Devise.parent_controller`).
+      def superclass_ancestors(superclass)
+        return ancestors(superclass) if @decls.key?(superclass) || !superclass.match?(/\ADevise::(\w+::)?\w+Controller\z/)
+
+        [superclass, "DeviseController", *ancestors("ApplicationController")]
+      end
+
       def build_scopes
         pending = []
         @facts.each do |file, facts|

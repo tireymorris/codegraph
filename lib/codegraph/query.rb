@@ -11,6 +11,12 @@ module Codegraph
       association includes extends prepends inherits uses_flag backed_by implemented_by
     ].freeze
     IMPACT_EDGES = (USAGE_EDGES - %i[association exports]).freeze
+    EDGE_TYPES = (USAGE_EDGES + %i[contains calls_unresolved overrides]).uniq.freeze
+    NODE_KINDS = %i[
+      class module method constant spec factory flag view route route_helper table column i18n_key external
+      vue_component vue_tag vue_event js_module js_function js_variable js_class package package_export asset url name file
+      vuex_module vuex_state vuex_getter vuex_mutation vuex_action
+    ].freeze
     # Keys Rails and common gems look up by convention rather than through a `t` call.
     CONVENTIONAL_I18N = /\A(activerecord|activemodel|errors|date|time|datetime|number|helpers|support|i18n|devise|views\.pagination|[a-z_]+_mailer\.[a-z_]+\.subject)(\.|\z)/
     LIVE_ENTRY_KINDS = %i[route spec view file].freeze
@@ -47,8 +53,10 @@ module Codegraph
     end
 
     def search(query:, kind: nil, limit: nil)
-      needle = query.to_s.downcase
-      kinds = Array(kind).map(&:to_sym)
+      needle = query.to_s.strip.downcase
+      raise ArgumentError, "Give a name or id fragment to search for." if needle.empty?
+
+      kinds = known_kinds(kind)
       hits = @graph.nodes.values.filter_map do |node|
         next if kinds.any? && kinds.exclude?(node[:kind])
 
@@ -78,7 +86,7 @@ module Codegraph
 
     def references(target:, types: nil, include_name_only: false, limit: nil)
       node = resolve(target)
-      types &&= Array(types).map(&:to_sym)
+      types = known_types(types)
       edges = incoming_usages(node).select { types.nil? || types.include?(it[:type]) }
       header = "#{edges.size} reference(s) to #{node[:id]}"
       if (subclass = inherited_owner(target, node))
@@ -97,12 +105,13 @@ module Codegraph
 
     def outgoing(target:, types: nil, limit: nil)
       node = resolve(target)
-      types &&= Array(types).map(&:to_sym)
+      types = known_types(types)
       edges = @graph.out_edges(node[:id]).select { types.nil? || types.include?(it[:type]) }
       (["#{edges.size} outgoing edge(s) from #{node[:id]}"] + limited(edges.map { edge_line(it, :to) }, limit)).join("\n")
     end
 
     def hierarchy(target:, direction: "both")
+      check_direction(direction, %w[up down both])
       node = resolve(target)
       out = []
       if %w[both up].include?(direction)
@@ -136,8 +145,10 @@ module Codegraph
     end
 
     def traverse(start:, types: nil, direction: "out", depth: 3, limit: nil)
+      check_direction(direction, %w[out in])
+      limit = row_limit(limit)
       node = resolve(start)
-      types &&= Array(types).map(&:to_sym)
+      types = known_types(types)
       seen = { node[:id] => true }
       children = Hash.new { |hash, key| hash[key] = [] }
       frontier = [node[:id]]
@@ -168,7 +179,9 @@ module Codegraph
     def path(from:, to:, types: nil, max_depth: 8)
       source = resolve(from)
       target = resolve(to)
-      types &&= Array(types).map(&:to_sym)
+      return "#{source[:id]} and #{target[:id]} are the same node." if source[:id] == target[:id]
+
+      types = known_types(types)
       parents = { source[:id] => nil }
       frontier = [source[:id]]
       max_depth.to_i.times do |level|
@@ -205,7 +218,7 @@ module Codegraph
         end
         frontier = next_frontier
       end
-      affected = seen.keys - [node[:id]]
+      affected = seen.keys - own_members(node) - [node[:id]]
       grouped = affected.map { @graph.node(it) }.compact.group_by { it[:kind] }
       out = ["Impact of #{node[:id]}: #{affected.size} dependent node(s) within #{depth} hops"]
       (%i[spec route view vue_component js_module class module method js_function] | grouped.keys).each do |kind|
@@ -221,7 +234,7 @@ module Codegraph
     end
 
     def unused(kind: "method", path_prefix: nil, limit: nil)
-      kinds = Array(kind).map(&:to_sym)
+      kinds = known_kinds(kind)
       return dangling_routes(path_prefix, limit) if kinds == [:route]
 
       untracked = kinds & UNTRACKED_KINDS
@@ -253,6 +266,7 @@ module Codegraph
     end
 
     def outline(file:)
+      file = indexed_file(file)
       nodes = @graph.nodes_in_file(file).reject { it[:kind] == :file }
       return "Nothing indexed for #{file}." if nodes.empty?
 
@@ -277,6 +291,9 @@ module Codegraph
       %w[rb: js: vue: route: view: spec: db: factory: flag: i18n: vuex: url: pkg: file:].each do |prefix|
         return @graph.node("#{prefix}#{target}") if @graph.node?("#{prefix}#{target}")
       end
+      route = @graph.node("route:#{target.delete_prefix('route:')}(.:format)")
+      return route if route
+
       inherited = inherited_method(target)
       return inherited if inherited
 
@@ -292,7 +309,42 @@ module Codegraph
     end
 
     private
+    def known_kinds(kind)
+      kinds = Array(kind).map(&:to_sym)
+      check_known("kind", kinds, NODE_KINDS)
+    end
+
+    def known_types(types) = types && check_known("edge type", Array(types).map(&:to_sym), EDGE_TYPES)
+
+    def check_known(label, given, known)
+      unknown = given - known
+      raise ArgumentError, "Unknown #{label} #{unknown.join(', ')}; use one of #{known.join(', ')}." if unknown.any?
+
+      given
+    end
+
+    def check_direction(direction, known)
+      raise ArgumentError, "Unknown direction #{direction}; use #{known.join(', ')}." unless known.include?(direction)
+    end
+
+    def row_limit(limit)
+      return if limit.nil?
+
+      count = Integer(limit, exception: false)
+      raise ArgumentError, "limit must be a whole number, 0 or more; got #{limit.inspect}." unless count && count >= 0
+
+      count
+    end
+
+    def indexed_file(file)
+      return file if @graph.files.include?(file)
+
+      path = File.expand_path(file.to_s)
+      @graph.files.compact.select { path.end_with?("/#{it}") }.max_by(&:size) || file
+    end
+
     def limited(lines, limit)
+      limit = row_limit(limit)
       return lines if limit.nil? || lines.size <= limit
 
       lines.first(limit) << "… #{lines.size - limit} more (limit #{limit})"
@@ -461,9 +513,15 @@ module Codegraph
       @i18n_patterns.any? { node[:name].match?(it) }
     end
 
+    def own_members(node)
+      return [] unless %i[class module vue_component js_module].include?(node[:kind])
+
+      @graph.out_edges(node[:id], type: :contains).pluck(:to)
+    end
+
     def impact_seeds(node)
       seeds = [node[:id]]
-      seeds += @graph.out_edges(node[:id], type: :contains).pluck(:to) if %i[class module vue_component js_module].include?(node[:kind])
+      seeds += own_members(node)
       seeds += @graph.in_edges(node[:id], type: :alias_of).pluck(:from)
       seeds
     end
