@@ -232,6 +232,11 @@ module Codegraph
         @graph.add_edge(caller_id(file, ref[:scope], ref[:method], line: ref[:line]), ensure_const_node(qname), :references, file:, line: ref[:line], via: ref[:string] ? "string" : nil)
       end
 
+      def mark_dynamic_send(type, call)
+        node = type && @graph.node("rb:#{type[1]}")
+        node[:props][:dynamic_send] = [node[:props][:dynamic_send], call[:via] == "public_send" ? :public : :any].compact.min_by { it == :any ? 0 : 1 } if node
+      end
+
       def emit_call(file, facts, call)
         from = caller_id(file, call[:scope], call[:method], line: call[:line])
         ctx = context_for(file, facts, call)
@@ -241,6 +246,8 @@ module Codegraph
         return if call[:receiver] == [:self] && ctx.lets&.call(name)
 
         type, confidence = @types.resolve(call[:receiver], ctx)
+        return mark_dynamic_send(type, call) if name == Extractor::DYNAMIC_SEND
+
         emit_columns(from, type, call, file) if call[:columns]
         emit_policy(from, call, ctx, file) if call[:policy]
         emit_string_dispatch(from, call, file) if call[:class_arg] && JOB_METHODS.include?(name)
@@ -261,6 +268,8 @@ module Codegraph
           @graph.add_edge(from, unique, :calls, file:, line: call[:line], confidence: :heuristic, via: "unique_name")
         elsif (mailer_action = mailer_dispatch(type, name))
           @graph.add_edge(from, mailer_action, :calls, file:, line: call[:line], confidence:, via: "mailer")
+        elsif call[:receiver] == [:self] && type&.first == :instance && (implementations = subclass_implementations(type[1], name)).any?
+          implementations.each { @graph.add_edge(from, @program.method_id(it[:owner], it[:side], it[:name]), :dispatches, file:, line: call[:line], confidence: :heuristic, via: "subclass", receiver: type[1]) }
         else
           add_unresolved(name, from, file, call[:line], type && type[1], confidence)
         end
@@ -281,7 +290,7 @@ module Codegraph
             @program.lookup(policy, query, singleton: false)
           end
         @graph.add_edge(from, "rb:#{policy}", :references, file:, line: call[:line], via: call[:name])
-        @graph.add_edge(from, @program.method_id(target[:owner], target[:side], target[:name]), :calls, file:, line: call[:line], confidence: :inferred, via: call[:name]) if target
+        @graph.add_edge(from, @program.method_id(target[:owner], target[:side], target[:name]), :calls, file:, line: call[:line], confidence: :inferred, via: call[:name], receiver: policy) if target
       end
 
       def emit_columns(from, type, call, file)
@@ -333,6 +342,14 @@ module Codegraph
 
       # Methods a base-class method reaches on `self` that the receiver class overrides, e.g.
       # `def self.call = new.call` + `def call = perform` makes `Sub.call` dispatch to `Sub#perform`.
+      # A base class calling a method on self that only its subclasses define (template method).
+      def subclass_implementations(qname, name)
+        @subclasses ||= @program.decls.keys.each_with_object(Hash.new { |hash, key| hash[key] = [] }) do |klass, index|
+          @program.ancestors(klass).drop(1).each { index[it] << klass }
+        end
+        @subclasses[qname].filter_map { @program.lookup(it, name, singleton: false) }.uniq
+      end
+
       def late_bound_targets(method, receiver, depth = 0, seen = Set.new)
         return (@late_bound ||= {})[[method.object_id, receiver]] ||= late_bound_targets(method, receiver, 1, seen).uniq if depth.zero?
         return [] if depth > 3 || method[:owner] == receiver || !method[:index] || !seen.add?(method.object_id)

@@ -28,20 +28,20 @@ The server loads `tmp/codegraph/graph.bin` (~2s) and rebuilds (~20s; per-file fa
 
 ## Tools
 
-| tool                | answers                                                                                                                  |
-| ------------------- | ------------------------------------------------------------------------------------------------------------------------ |
-| `search`            | find nodes by name/id fragment, optional `kind`                                                                          |
-| `describe`          | locations, props, ancestors (MRO), edge counts                                                                           |
-| `references`        | who uses X (callers, routes, renders, importers…) with confidence; `include_name_only` adds untyped same-name call sites |
-| `outgoing`          | what X uses                                                                                                              |
-| `hierarchy`         | ancestors / descendants / includers                                                                                      |
-| `members`           | methods incl. Rails-generated ones (associations, columns, scopes, enums, delegates); `inherited`                        |
-| `traverse`          | BFS along chosen edge types, in or out                                                                                   |
-| `path`              | shortest path between two nodes                                                                                          |
-| `impact`            | transitive dependents grouped by kind (specs, routes, views, components…)                                                |
-| `unused`            | dead-code candidates (methods, components, factories, i18n keys…), unreferenced vs name-matched only                     |
-| `outline`           | definitions in a file                                                                                                    |
-| `stats` / `reindex` |                                                                                                                          |
+| tool                | answers                                                                                                                                               |
+| ------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `search`            | find nodes by name/id fragment, optional `kind`                                                                                                       |
+| `describe`          | locations, props, ancestors (MRO), edge counts                                                                                                        |
+| `references`        | who uses X (callers, routes, renders, importers…) with confidence; `include_name_only` adds untyped same-name call sites                              |
+| `outgoing`          | what X uses                                                                                                                                           |
+| `hierarchy`         | ancestors / descendants / includers                                                                                                                   |
+| `members`           | methods incl. Rails-generated ones (associations, columns, scopes, enums, delegates); `inherited`                                                     |
+| `traverse`          | BFS along chosen edge types, in or out                                                                                                                |
+| `path`              | shortest path between two nodes                                                                                                                       |
+| `impact`            | transitive dependents grouped by kind (specs, routes, views, components…)                                                                             |
+| `unused`            | dead-code candidates (methods, components, factories, i18n keys…), unreferenced vs name-matched only; `kind: "route"` lists routes to missing actions |
+| `outline`           | definitions in a file                                                                                                                                 |
+| `stats` / `reindex` |                                                                                                                                                       |
 
 Call confidence: `exact` (self, constants, `new`), `inferred` (flow, return types, associations, factories, lets), `heuristic` (Rails naming — a `proposal` param/ivar/method is a `Proposal` — or a method name defined exactly once in the repo).
 

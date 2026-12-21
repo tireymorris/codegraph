@@ -33,7 +33,10 @@ module Codegraph
       end
 
       def evaluate_file(relative_path)
-        source = File.read(File.join(@root, relative_path))
+        path = File.join(@root, relative_path)
+        return unless File.exist?(path)
+
+        source = File.read(path)
         Evaluator.new(@mapper, relative_path).run(Prism.parse(source).value)
       end
 

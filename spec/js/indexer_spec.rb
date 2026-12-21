@@ -25,6 +25,8 @@ RSpec.describe Codegraph::JS::Indexer do
         </script>
       VUE
       "app/javascript/shared/highlightable.js" => "export default { methods: { clearHighlight() {} } };\n",
+      "app/javascript/shared/counter.js" => "class Counter {\n  tick() {}\n}\nexport const run = () => {\n  const counter = new Counter();\n  counter.tick();\n};\n",
+      "app/javascript/store.js" => "export default {\n  getters: {\n    orders: () => [],\n    titles: (state, getters) => getters.orders.map((order) => order.title),\n  },\n};\n",
       "app/javascript/pages/order_page.vue" => <<~VUE
         <template><save-button ref="button" :title="label" @saved="archive" /></template>
         <script setup>
@@ -76,6 +78,14 @@ RSpec.describe Codegraph::JS::Indexer do
 
   it "records keys passed to app-defined translation wrappers" do
     expect(graph.node?("i18n:orders.archive.confirm")).to be(true)
+  end
+
+  it "binds method calls on a local holding `new Class()` to the class's method" do
+    expect(edges("js:app/javascript/shared/counter.js#run", :calls).pluck(:to)).to include("js:app/javascript/shared/counter.js#Counter.tick")
+  end
+
+  it "counts a getter read followed by a method call as a use of the getter" do
+    expect(graph.in_edges("vuex:getter:orders")).not_to be_empty
   end
 
   it "records fetched URL patterns with params" do

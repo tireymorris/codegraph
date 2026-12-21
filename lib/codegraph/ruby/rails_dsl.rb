@@ -116,7 +116,7 @@ module Codegraph
       end
 
       def association_target(_owner, fact, macro, name, options)
-        return if options[:polymorphic]
+        return polymorphic_host(name) if options[:polymorphic]
 
         class_name = options[:class_name]
         class_name = class_name[:const][:path] if class_name.is_a?(Hash) && class_name[:const]
@@ -124,6 +124,18 @@ module Codegraph
         class_name ||= macro.start_with?("has_many", "has_and") ? name.singularize.camelize : name.camelize
         qname, known = @program.resolve_const(class_name, fact[:file], fact[:scope])
         known ? qname : nil
+      end
+
+      # `belongs_to :changeable, polymorphic: true` is typed as the one class or concern declaring `has_many …, as: :changeable`.
+      def polymorphic_host(name)
+        @polymorphic_hosts ||= dsl_by_owner.each_with_object(Hash.new { |hash, key| hash[key] = Set.new }) do |(owner, facts), hosts|
+          facts.each do |fact|
+            as = ASSOCIATIONS.include?(fact[:name]) && fact[:args].last.is_a?(Hash) && fact[:args].last[:as]
+            hosts[as.to_s] << owner if as.is_a?(Symbol) || as.is_a?(String)
+          end
+        end
+        hosts = @polymorphic_hosts[name.to_s]
+        hosts.first if hosts.one?
       end
 
       def enum(owner, fact, args)

@@ -18,9 +18,9 @@ module Codegraph
   # Builds the whole graph. Per-file facts are cached by content digest, so a rebuild only re-parses changed
   # files; linking is whole-program (a few seconds) because one edit can change resolution anywhere.
   class Indexer
-    RUBY_GLOB = "{app,lib,config,spec}/**/*.{rb,rake,jbuilder}"
+    RUBY_GLOB = "{app,lib,config,spec,test,exe,bin}/**/*.{rb,rake,jbuilder}"
     WATCH_GLOBS = [RUBY_GLOB, "app/views/**/*.erb", "db/schema.rb", "app/javascript/**/*.{js,mjs,ts,vue}", "app/assets/javascripts/**/*.js",
-                   "spec/javascript/**/*.{js,mjs,ts,vue}", Rails::Locales::GLOB].freeze
+                   "{spec,src,js,lib,test}/**/*.{js,mjs,ts,vue}", Rails::Locales::GLOB].freeze
     CACHE_VERSION = Digest::SHA256.hexdigest(Dir[File.join(__dir__, "**/*.{rb,mjs}"), File.join(__dir__, "../../js/*.mjs")].sort.map { File.read(it) }.join)
 
     def initialize(root:, cache_dir: File.join(root, "tmp/codegraph"), log: $stderr)
@@ -59,12 +59,14 @@ module Codegraph
 
     def fingerprint
       Dir.chdir(@root) do
-        stats = WATCH_GLOBS.flat_map { Dir[it] }.sort.map { |path| [path, File.mtime(path).to_f, File.size(path)] }
+        stats = [*WATCH_GLOBS.flat_map { Dir[it] }, *ruby_executables].sort.map { |path| [path, File.mtime(path).to_f, File.size(path)] }
         Digest::SHA256.hexdigest(Marshal.dump([CACHE_VERSION, stats]))
       end
     end
 
     private
+    def ruby_executables = Dir["{exe,bin}/*"].select { File.file?(it) && File.extname(it).empty? && File.open(it, &:gets).to_s.match?(/\A#!.*ruby/) }
+
     def monotonic = Process.clock_gettime(Process::CLOCK_MONOTONIC)
 
     def load_graph
@@ -88,7 +90,7 @@ module Codegraph
       entries = cache[:entries] || {}
       views = Rails::Views.new(root: @root)
       helpers = Dir["app/helpers/**/*.rb"].map { it.delete_prefix("app/helpers/").delete_suffix(".rb").camelize }
-      sources = Dir[RUBY_GLOB].index_with { |file| -> { File.read(file) } }
+      sources = [*Dir[RUBY_GLOB], *ruby_executables].index_with { |file| -> { File.read(file) } }
       views.files.each { |file| sources[file] = -> { views.to_ruby(File.read(file)) } }
       sources[Rails::Views::CONTEXT_FILE] = -> { views.context_source(helpers) }
       fresh = {}

@@ -68,11 +68,20 @@ RSpec.describe Codegraph::Ruby::Linker do
         module Archivable
           extend ActiveSupport::Concern
 
+          included do
+            has_many :notes, as: :notable
+          end
+
           class_methods do
             def archived_count = 0
           end
+
+          def noted = nil
         end
       RUBY
+      "app/models/note.rb" => "class Note < ApplicationRecord\n  belongs_to :notable, polymorphic: true\n\n  def touch_parent = notable.noted\nend\n",
+      "app/serializers/base_serializer.rb" => "class BaseSerializer\n  FIELDS = %i[title].freeze\n\n  def serialize = FIELDS.index_with { |field| send(field) }\nend\n",
+      "app/serializers/order_serializer.rb" => "class OrderSerializer < BaseSerializer\n  def title = \"x\"\nend\n",
       "app/services/application_service.rb" => "class ApplicationService\n  def self.call(...) = new(...).call\n\n  def call = execute\nend\n",
       "app/services/orders/close_service.rb" => <<~RUBY,
         module Orders
@@ -122,6 +131,14 @@ RSpec.describe Codegraph::Ruby::Linker do
 
   it "resolves controller lazy translation keys to controller.action" do
     expect(edge?("rb:OrdersController#show", "i18n:orders.show.closed", :translates)).to be(true)
+  end
+
+  it "types a polymorphic belongs_to as the one owner declaring it with as:" do
+    expect(call_confidence("rb:Note#touch_parent", "rb:Archivable#noted")).to eq(:inferred)
+  end
+
+  it "dispatches send over a constant symbol list to the subclass implementations" do
+    expect(edge?("rb:BaseSerializer#serialize", "rb:OrderSerializer#title", :dispatches)).to be(true)
   end
 
   it "resolves calls through association return types" do

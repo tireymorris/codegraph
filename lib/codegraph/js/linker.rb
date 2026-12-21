@@ -700,6 +700,7 @@ module Codegraph
         key = "#{namespace}/#{key}" if namespace.present?
         local = local_placements(file, usage)
         return local.map { "#{it[:namespace]}#{key}" } if local&.any?
+        return suffix_keys(kind, key) + [key] if usage[:contextual] && kind == :getter
         return [] if usage[:contextual]
 
         [key]

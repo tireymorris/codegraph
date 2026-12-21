@@ -21,12 +21,14 @@ const HTTP_METHODS = {
   _delete: "DELETE",
 };
 const I18N_FUNCTIONS = new Set(["$t", "$tc", "t", "tc"]);
-const VUEX_HELPERS = new Set(["mapState", "mapGetters", "mapActions", "mapMutations"]);
+const VUEX_HELPERS = new Set(["mapState", "mapGetters", "mapActions", "mapMutations", "mapFields", "mapMultiRowFields"]);
 const HELPER_KIND = {
   mapState: "state",
   mapGetters: "getter",
   mapActions: "action",
   mapMutations: "mutation",
+  mapFields: "state",
+  mapMultiRowFields: "state",
 };
 const LIFECYCLE_HOOKS = new Set([
   "beforeCreate",
@@ -590,7 +592,7 @@ class ScriptExtractor {
     for (const s of specifiers) {
       if (HTTP_METHODS[s.imported]) this.httpLocals.set(s.local, { method: HTTP_METHODS[s.imported], client: source });
       if (s.imported === "*" || s.imported === "default") this.httpNamespaces.set(s.local, source);
-      if (source === "vuex") this.vuexImports.set(s.local, s.imported);
+      if (source === "vuex" || source === "vuex-map-fields") this.vuexImports.set(s.local, s.imported);
       if (/(^|\/)[\w-]*routes(\.js)?(\.erb)?$/.test(source)) this.routesLocals.add(s.local);
     }
   }
@@ -1078,7 +1080,7 @@ class ScriptExtractor {
       };
       if (namespaceRef && !usage.namespace) usage.namespace_ref = namespaceRef;
       const str = literalString(value);
-      if (str) usage.key = str;
+      if (str) usage.key = helper.helper.startsWith("map") && helper.helper.endsWith("Fields") ? str.split(/[.[]/)[0] : str;
       else if (kind === "state" && functionValue(value)) {
         const fn = functionValue(value);
         const param = fn.params[0]?.type === "Identifier" ? fn.params[0].name : null;
@@ -1098,6 +1100,9 @@ class ScriptExtractor {
         const alias = p.key && keyName(p);
         if (alias) push(alias, p.type === "ObjectMethod" ? p : p.value, p);
       });
+    // vuex-map-fields reads every field through the module's `getField` getter.
+    if (entries.length && helper.helper.endsWith("Fields"))
+      entries.push({ ...entries[0], kind: "getter", key: "getField", alias: undefined, path: undefined });
     return entries;
   }
 
@@ -1165,9 +1170,30 @@ class ScriptExtractor {
           self.facts.addRef(from, target, kind, line);
           return;
         }
-        const key = self.declOf.get(binding.path.node);
+        const destructured = binding.path.isVariableDeclarator() && binding.path.node.id.type !== "Identifier";
+        const key = destructured ? (self.declKeys.has(node.name) ? node.name : null) : self.declOf.get(binding.path.node);
         if (!key || key === from) return;
         self.facts.addRef(from, { decl: key }, isCallee(parent, node) ? (parent.type === "NewExpression" ? "new" : "call") : "ref", line);
+      },
+      ObjectPattern(path) {
+        if (path.listKey !== "params" || path.key !== 0) return;
+        const from = self.enclosingDecl(path);
+        const localModule = self.localModuleFor(from);
+        for (const prop of path.node.properties) {
+          if (prop.type !== "ObjectProperty" || keyName(prop) !== "getters" || prop.value.type !== "ObjectPattern") continue;
+          for (const getter of prop.value.properties) {
+            const key = getter.type === "ObjectProperty" ? keyName(getter) : null;
+            if (key)
+              self.facts.vuex.usages.push({
+                kind: "getter",
+                key,
+                local_module: localModule,
+                contextual: !localModule && from ? true : undefined,
+                line: getter.loc?.start.line,
+                from,
+              });
+          }
+        }
       },
       StringLiteral(path) {
         if (/^[a-z_][\w-]*(\.[\w-]+)+$/.test(path.node.value))
@@ -1234,11 +1260,46 @@ class ScriptExtractor {
       const target = name && this.thisMemberTarget(name, from);
       if (target) this.facts.addRef(from, target, isCallee(parent, node) ? "call" : "ref", line);
     }
+    const instanceOf = !node.computed && node.property.type === "Identifier" && this.instanceClassOf(path.get("object"));
+    if (instanceOf && this.declKeys.has(`${instanceOf}.${node.property.name}`))
+      this.facts.addRef(from, { decl: `${instanceOf}.${node.property.name}` }, isCallee(parent, node) ? "call" : "ref", line);
     if ((parent.type === "MemberExpression" || parent.type === "OptionalMemberExpression") && parent.object === node) return;
-    if (isCallee(parent, node)) return;
+    if (isCallee(parent, node)) {
+      const chain = memberChain(node);
+      const read = ["getters", "rootGetters"].includes(chain.at(-2)) ? node : node.object;
+      if (read.type === "MemberExpression" || read.type === "OptionalMemberExpression") this.recordStoreRead(read, from, line);
+      return;
+    }
     this.currentParent = parent;
     this.recordStoreRead(node, from, line);
     this.currentParent = null;
+  }
+
+  // `new Foo(...).bar` and `const foo = new Foo(...); foo.bar` resolve to Foo.bar.
+  instanceClassOf(objectPath) {
+    let created = objectPath.node;
+    if (created.type === "Identifier") {
+      const binding = objectPath.scope.getBinding(created.name);
+      if (!binding?.path.isVariableDeclarator() || binding.path.node.id.type !== "Identifier") return null;
+      const assigned = [
+        binding.path.node.init,
+        ...binding.constantViolations.map((v) => (v.isAssignmentExpression({ operator: "=" }) ? v.node.right : undefined)),
+      ];
+      const creations = assigned.filter((value) => value && !(value.type === "NullLiteral"));
+      if (
+        creations.length === 0 ||
+        creations.some(
+          (value) =>
+            value.type !== "NewExpression" || value.callee.type !== "Identifier" || value.callee.name !== creations[0].callee?.name,
+        )
+      )
+        return null;
+      created = creations[0];
+    }
+    if (created?.type !== "NewExpression" || created.callee.type !== "Identifier") return null;
+    const classBinding = objectPath.scope.getBinding(created.callee.name);
+    const key = classBinding && this.declOf.get(classBinding.path.node);
+    return key && this.facts.decls.some((d) => d.key === key && d.kind === "class") ? key : null;
   }
 
   recordStoreRead(node, from, line) {
@@ -1250,7 +1311,17 @@ class ScriptExtractor {
       const isLocal = chain[gettersAt] === "getters" && (base.length === 0 || ["context", "ctx"].includes(base[0]));
       const isStore = !isLocal && base.length > 0 && !["?", "[]"].includes(base[0]);
       const key = chain[gettersAt + 1];
-      if (key === "[]") return;
+      if (key === "[]") {
+        let member = node;
+        for (let i = chain.length - 1; i > gettersAt + 1; i--) member = member.object;
+        const tail =
+          member.property?.type === "TemplateLiteral" && member.property.expressions.length
+            ? member.property.quasis.at(-1).value.cooked
+            : "";
+        const suffix = /^\/([\w$]+)$/.exec(tail.replace(/^.*\//, "/"))?.[1];
+        if (suffix) this.facts.vuex.usages.push({ kind: "getter", suffix, line, from });
+        return;
+      }
       if (isStore || chain[gettersAt] === "rootGetters" || isLocal) {
         this.facts.vuex.usages.push({
           kind: "getter",

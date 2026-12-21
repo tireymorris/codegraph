@@ -35,7 +35,7 @@ module Codegraph
       ["impact", "Change impact: everything that transitively depends on a node (callers, routes, views, specs, components), grouped by kind with hop distance.",
        { target: { type: "string", description: TARGET_DOC }, depth: { type: "integer" }, limit: { type: "integer" } }, %w[target]],
       ["unused", "Dead-code candidates: definitions with no incoming usage edges (entry points like controller actions, jobs, overrides excluded), split into truly unreferenced vs name-matched only.",
-       { kind: { type: "string", description: "method (default), class, module, js_function, vue_component, constant…" }, path_prefix: { type: "string" }, limit: { type: "integer" } }, []],
+       { kind: { type: "string", description: "method (default), class, module, js_function, vue_component, constant, factory, i18n_key, vuex_getter…; \"route\" lists routes to controller actions that have no method or template" }, path_prefix: { type: "string" }, limit: { type: "integer" } }, []],
       ["outline", "Every indexed definition in a file with line ranges.",
        { file: { type: "string", description: "Repo-relative path" } }, %w[file]],
       ["stats", "Graph size, node kinds, edge types and call-resolution confidence breakdown.", {}, []],

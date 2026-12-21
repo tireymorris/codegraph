@@ -31,6 +31,18 @@ RSpec.describe Codegraph::Query do
     expect(result).not_to include("app/caller.rb:4")
   end
 
+  it "reports routes to controller actions that have neither a method nor a template" do
+    graph.add_node("rb:OrdersController", kind: :class, name: "OrdersController", lang: :ruby, file: "app/controllers/orders_controller.rb", line: 1)
+    graph.add_node("rb:OrdersController#show", kind: :method, name: "show", lang: :ruby, file: "app/controllers/orders_controller.rb", line: 2)
+    graph.add_node("view:app/views/orders/index.html.erb", kind: :view, name: "index", lang: :erb, file: "app/views/orders/index.html.erb", line: 1)
+    %w[show index archive].each { graph.add_edge("route:GET /orders/#{it}", "rb:OrdersController##{it}", :routes_to, file: "config/routes.rb", line: 1) }
+
+    result = query.unused(kind: "route")
+
+    expect(result).to include("OrdersController#archive")
+    expect(result).not_to include("OrdersController#show", "OrdersController#index")
+  end
+
   it "reports locale keys that nothing translates, but not ones under a dynamic key" do
     Dir.mktmpdir do |root|
       FileUtils.mkdir_p(File.join(root, "config/locales"))

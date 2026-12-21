@@ -18,6 +18,7 @@ module Codegraph
       SELF_YIELDERS = %i[tap then yield_self with_lock].freeze
       FACTORY_METHODS = %i[create build build_stubbed create_list build_list build_stubbed_list].freeze
       SEND_METHODS = %i[send public_send __send__ try try!].freeze
+      DYNAMIC_SEND = "<dynamic send>"
       VISIBILITY = %i[private public protected private_class_method public_class_method module_function].freeze
       SPEC_GROUPS = %i[describe context feature shared_examples shared_context shared_examples_for].freeze
       SPEC_LETS = %i[let let! subject subject!].freeze
@@ -55,7 +56,7 @@ module Codegraph
       }.freeze
       KEY_LITERAL = /\A[a-z_][\w-]*(\.[\w-]+)+\z/
 
-      Context = Struct.new(:scope, :method_index, :singleton, :env, :view, :sclass, :class_methods, :factory, keyword_init: true) do
+      Context = Struct.new(:scope, :method_index, :singleton, :env, :view, :sclass, :class_methods, :factory, :symbol_params, keyword_init: true) do
         def with(**changes) = Context.new(**to_h, **changes)
       end
 
@@ -173,7 +174,8 @@ module Codegraph
         end
         params.drop(1).each { env[it] ||= [:named, it] }
         params.first && (env[params.first] ||= [:named, params.first])
-        visit(block.body, ctx.with(env:))
+        symbols = ELEMENT_ITERATORS.include?(node.name) && params.first && symbol_list(node.receiver)
+        visit(block.body, ctx.with(env:, symbol_params: symbols ? { **(ctx.symbol_params || {}), params.first.to_s => symbols } : ctx.symbol_params))
       end
 
       def visit_block_node(node, ctx) = visit(node.body, ctx.with(env: ctx.env.dup))
@@ -294,6 +296,7 @@ module Codegraph
           visit(value.arguments, ctx)
           visit(value.block&.body, ctx.with(scope:, method_index: nil, singleton: true, env: {}))
         else
+          (@const_symbols ||= {})[name] = symbol_list(value) if symbol_list(value)
           @facts[:consts] << {
             scope: ctx.scope, name:, line: node.location.start_line, value: type_of(value, ctx), literal: literal(value, ctx)
           }
@@ -339,6 +342,10 @@ module Codegraph
         args = node.arguments&.arguments || []
         if SEND_METHODS.include?(node.name) && args.first.is_a?(Prism::SymbolNode)
           record_raw_call(args.first.unescaped, receiver, node, ctx, via: name)
+        elsif SEND_METHODS.include?(node.name) && args.first.is_a?(Prism::LocalVariableReadNode) && (symbols = ctx.symbol_params&.[](args.first.name.to_s))
+          symbols.each { record_raw_call(it, receiver, node, ctx, via: name) }
+        elsif SEND_METHODS.include?(node.name) && args.first && !args.first.is_a?(Prism::StringNode)
+          record_raw_call(DYNAMIC_SEND, receiver, node, ctx, via: name)
         elsif node.name == :method && args.first.is_a?(Prism::SymbolNode)
           record_raw_call(args.first.unescaped, receiver, node, ctx, via: "method")
         end
@@ -392,6 +399,15 @@ module Codegraph
           end
         end
         keys.presence && { keys:, write: READ_ONLY_COLUMN_METHODS.exclude?(node.name) }
+      end
+
+      # `%i[a b]`, `[:a, :b].freeze`, or a constant in this file holding one — names a block parameter can take.
+      def symbol_list(node)
+        case node
+        when Prism::ArrayNode then node.elements.all?(Prism::SymbolNode) ? node.elements.map(&:unescaped) : nil
+        when Prism::CallNode then node.name == :freeze && node.receiver ? symbol_list(node.receiver) : nil
+        when Prism::ConstantReadNode then @const_symbols&.[](node.name.to_s)
+        end
       end
 
       def record_raw_call(name, receiver, node, ctx, via: nil)

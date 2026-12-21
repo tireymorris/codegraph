@@ -62,7 +62,7 @@ module Codegraph
       header = "#{edges.size} reference(s) to #{node[:id]}"
       if (subclass = inherited_owner(target, node))
         receivers = descendants_of(subclass) << subclass
-        edges = edges.select { receivers.include?(it[:props][:receiver]) }
+        edges = edges.select { it[:props][:receiver].nil? || receivers.include?(it[:props][:receiver]) }
         header = "#{edges.size} reference(s) to #{node[:id]} with receiver #{subclass} or a subclass"
       end
       lines = edges.first(limit).map { edge_line(it, :from) }
@@ -84,7 +84,10 @@ module Codegraph
     def hierarchy(target:, direction: "both")
       node = resolve(target)
       out = []
-      out << "ancestors: #{ancestors(node[:id]).join(' < ')}" if %w[both up].include?(direction)
+      if %w[both up].include?(direction)
+        out << "superclasses: #{superclass_chain(node[:id]).join(' < ')}"
+        out << "method lookup order: #{ancestors(node[:id]).join(' → ')}"
+      end
       if %w[both down].include?(direction)
         tree = descendants(node[:id])
         out << "descendants (#{tree.size}):"
@@ -199,12 +202,15 @@ module Codegraph
 
     def unused(kind: "method", path_prefix: nil, limit: 200)
       kinds = Array(kind).map(&:to_sym)
+      return dangling_routes(path_prefix, limit) if kinds == [:route]
+
       candidates = @graph.nodes.values.select do |node|
         kinds.include?(node[:kind]) && !node[:props][:generated_by] && in_prefix?(node, path_prefix) && !entry_point?(node)
       end
       dead = candidates.select { |node| incoming_usages(node).empty? }
+      dynamic, dead = dead.partition { dynamically_sent?(it) }
       definite, name_matched = dead.partition { name_only_sites(it).empty? }
-      out = ["#{definite.size} with no references at all; #{name_matched.size} more referenced only by name-matching calls on unknown receivers"]
+      out = ["#{definite.size} with no references at all; #{name_matched.size} more referenced only by name-matching calls on unknown receivers#{"; #{dynamic.size} more on classes that receive send/public_send with a computed name" if dynamic.any?}"]
       definite.sort_by { it[:id] }.first(limit).each { out << "  #{it[:id]}#{location(it)}" }
       unless name_matched.empty?
         out << "name-only:"
@@ -328,12 +334,23 @@ module Codegraph
       @graph.in_edges("name:#{node[:name]}", type: :calls_unresolved).map { [it[:from], it[:file], it[:line], it[:props][:receiver], nil] }
     end
 
+    def dynamically_sent?(node)
+      return false unless node[:kind] == :method && node[:props][:owner]
+
+      @dynamic_send_owners ||= @graph.nodes.values.select { it[:props][:dynamic_send] }.each_with_object({}) do |klass, owners|
+        [klass[:name], *klass[:props][:ancestors], *descendants_of(klass[:name].to_s)].each { owners[it.to_s] = [owners[it.to_s], klass[:props][:dynamic_send]].compact.min_by { it == :any ? 0 : 1 } }
+      end
+      reach = @dynamic_send_owners[node[:props][:owner].to_s]
+      reach == :any || (reach == :public && node[:props][:visibility] == :public)
+    end
+
     def entry_point?(node)
       props = node[:props]
       name = node[:name].to_s
       return true if node[:kind] == :method && props[:visibility] == :public && props[:owner].to_s.end_with?("Controller", "Mailer", "Job", "Worker", "Tool", "Serializer", "Channel", "Preview")
       return true if %w[initialize perform call method_missing respond_to_missing? to_s as_json inspect].include?(name)
       return true if node[:lang] != :ruby && node[:id].include?(".props.")
+      return true if node[:lang] != :ruby && %w[constructor toJSON toString].include?(name)
       return true if node[:lang] != :ruby && (VUE_HOOKS.include?(name) || name.start_with?("watch:") || props[:section] == "watch")
       return i18n_entry_point?(node) if node[:kind] == :i18n_key
       return true if node[:kind] != :factory && node[:locations].all? { it[:file].to_s.start_with?("spec/", "db/", "config/") }
@@ -386,6 +403,33 @@ module Codegraph
         edge = parents[edge[:from]]
       end
       ([steps.first[:from]] + steps.map { "  -#{it[:type]}-> #{it[:to]}#{" (#{it[:file]}:#{it[:line]})" if it[:file]}" }).join("\n")
+    end
+
+    # Routes to an action the controller neither defines (in its own hierarchy) nor renders implicitly from a template.
+    def dangling_routes(path_prefix, limit)
+      templates = @graph.nodes.each_key.filter_map { it.delete_prefix("view:app/views/").sub(/\..*\z/, "") if it.start_with?("view:app/views/") }.to_set
+      dangling = @graph.edges.select do |edge|
+        next false unless edge[:type] == :routes_to
+
+        controller, action = edge[:to].delete_prefix("rb:").split("#", 2)
+        node = @graph.node("rb:#{controller}")
+        next false unless node && node[:locations].any? && in_prefix?(node, path_prefix)
+        next false if superclass_chain(node[:id]).drop(1).any? { !@graph.node(it)&.dig(:locations)&.any? && !it.start_with?("rb:ActionController::") }
+        next false if ancestors(node[:id]).any? { @graph.node("#{it}##{action}")&.dig(:locations)&.any? }
+
+        !templates.include?("#{controller.delete_suffix('Controller').underscore}/#{action}")
+      end
+      out = ["#{dangling.size} route(s) to actions with no method and no template"]
+      dangling.first(limit).each { out << "  #{it[:from]} → #{it[:to]}  (#{it[:file]}:#{it[:line]})" }
+      out.join("\n")
+    end
+
+    def superclass_chain(id)
+      chain = [id]
+      while (parent = @graph.out_edges(chain.last, type: :inherits).first&.dig(:to)) && !chain.include?(parent)
+        chain << parent
+      end
+      chain
     end
 
     def ancestors(id)
