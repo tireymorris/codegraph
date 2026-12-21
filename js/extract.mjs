@@ -396,6 +396,7 @@ class FileFacts {
     this.i18n = [];
     this.i18n_wrappers = [];
     this.i18n_candidates = [];
+    this.key_literals = [];
     this.routes = [];
     this.options = [];
     this.errors = [];
@@ -1168,6 +1169,10 @@ class ScriptExtractor {
         if (!key || key === from) return;
         self.facts.addRef(from, { decl: key }, isCallee(parent, node) ? (parent.type === "NewExpression" ? "new" : "call") : "ref", line);
       },
+      StringLiteral(path) {
+        if (/^[a-z_][\w-]*(\.[\w-]+)+$/.test(path.node.value))
+          self.facts.key_literals.push({ key: path.node.value, line: path.node.loc?.start.line, from: self.enclosingDecl(path) });
+      },
       MemberExpression(path) {
         self.visitMember(path);
       },
@@ -1343,9 +1348,50 @@ class ScriptExtractor {
   }
 
   // A function that forwards its first parameter as the key to a translation function is itself one.
-  recordI18nWrapper(param, scope) {
+  // Every key a translation call can receive: both arms of `a ? "x" : "y"` / `x || "y"`, and template
+  // literals with constant parts resolved (`${NS}.title`) and the rest as `*`.
+  i18nKeys(node, scope) {
+    if (!node) return [];
+    if (node.type === "ConditionalExpression") return [...this.i18nKeys(node.consequent, scope), ...this.i18nKeys(node.alternate, scope)];
+    if (node.type === "LogicalExpression") return [...this.i18nKeys(node.left, scope), ...this.i18nKeys(node.right, scope)];
+    if (node.type === "TemplateLiteral") {
+      return [
+        node.quasis
+          .map(
+            (q, i) =>
+              q.value.cooked +
+              (node.expressions[i] ? (this.stringValue(node.expressions[i], scope || this.programScope)?.value ?? "*") : ""),
+          )
+          .join(""),
+      ];
+    }
+    const pattern = stringPattern(node);
+    return pattern ? [pattern.replace(/:param/g, "*")] : [];
+  }
+
+  recordI18nWrapper(arg, scope) {
     const fn = scope?.getFunctionParent?.()?.path;
-    if (fn?.node.params[0]?.type !== "Identifier" || fn.node.params[0].name !== param) return;
+    const param = fn?.node.params[0]?.type === "Identifier" ? fn.node.params[0].name : null;
+    if (!param) return;
+    let prefix = "";
+    let suffix = "";
+    if (arg.type === "TemplateLiteral" && arg.expressions.filter((e) => e.name === param).length === 1) {
+      const parts = [];
+      for (const [i, quasi] of arg.quasis.entries()) {
+        parts.push(quasi.value.cooked);
+        const expr = arg.expressions[i];
+        if (!expr) continue;
+        if (expr.name === param) parts.push(null);
+        else {
+          const value = this.stringValue(expr, scope)?.value;
+          if (value == null) return;
+          parts.push(value);
+        }
+      }
+      const at = parts.indexOf(null);
+      prefix = parts.slice(0, at).join("");
+      suffix = parts.slice(at + 1).join("");
+    } else if (arg.type !== "Identifier" || arg.name !== param) return;
     const parent = fn.parent;
     const holder = fn.node.type === "ObjectMethod" ? fn.node : parent;
     const name =
@@ -1353,27 +1399,34 @@ class ScriptExtractor {
       (parent.type === "VariableDeclarator" ? parent.id.name : null) ??
       (parent.type === "AssignmentExpression" ? memberChain(parent.left).at(-1) : null) ??
       (["ObjectProperty", "ObjectMethod"].includes(holder.type) ? propName(holder.key) : null);
-    if (name) this.facts.i18n_wrappers.push(name);
+    if (name) this.facts.i18n_wrappers.push({ name, prefix, suffix });
   }
 
   recordSpecialCall({ node, chain, last, args, from, line, binding, scope = null, localModule, template = false }) {
-    if (I18N_FUNCTIONS.has(last) && args[0]?.type === "Identifier") this.recordI18nWrapper(args[0].name, scope);
-    if (!I18N_FUNCTIONS.has(last) && (chain.length === 1 || (chain.length === 2 && ["window", "this"].includes(chain[0])))) {
+    const declared = binding?.path.node;
+    const localFunction =
+      chain.length === 1 &&
+      (declared?.type === "FunctionDeclaration" || /Function/.test(declared?.type === "VariableDeclarator" ? declared.init?.type : ""));
+    if (I18N_FUNCTIONS.has(last) && !localFunction && args[0]) this.recordI18nWrapper(args[0], scope);
+    if (
+      (!I18N_FUNCTIONS.has(last) || localFunction) &&
+      (chain.length === 1 || (chain.length === 2 && ["window", "this"].includes(chain[0])))
+    ) {
       const key = literalString(args[0]);
-      if (key && /^[A-Za-z_][\w-]*(\.[\w-]+)+$/.test(key)) this.facts.i18n_candidates.push({ fn: last, key, line, from });
+      if (key && (localFunction ? /^[A-Za-z_][\w-]*(\.[\w-]+)*$/ : /^[A-Za-z_][\w-]*(\.[\w-]+)+$/).test(key))
+        this.facts.i18n_candidates.push({ fn: last, key, line, from });
     }
-    if (I18N_FUNCTIONS.has(last) && args.length) {
+    if (I18N_FUNCTIONS.has(last) && !localFunction && args.length) {
       const bareT = chain.length === 1 && (last === "t" || last === "tc");
-      const pattern = stringPattern(args[0]);
-      const key = pattern?.replace(/:param/g, "*");
-      const plausible = key && /^[\w$*-]+(\.[\w$*-]+)*$/.test(key) && (!bareT || key.includes("."));
+      const keys = this.i18nKeys(args[0], scope).filter((key) => /^[\w$*-]+(\.[\w$*-]+)*$/.test(key) && (!bareT || key.includes(".")));
       if (
-        plausible &&
+        keys.length &&
         (chain.length === 1 ||
+          last.startsWith("$") ||
           ["this", "i18n", "window", "vm", "$i18n", "self", "_vm", "app", "context"].includes(chain[0]) ||
           chain.includes("$i18n"))
       ) {
-        this.facts.i18n.push({ key, dynamic: key.includes("*"), line, from });
+        for (const key of keys) this.facts.i18n.push({ key, dynamic: key.includes("*"), line, from });
         return true;
       }
     }

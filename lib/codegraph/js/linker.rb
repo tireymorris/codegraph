@@ -187,7 +187,11 @@ module Codegraph
         facts[:fetches].each { link_fetch(file, it) }
         (facts[:routes] || []).each { link_route_helper(file, it) }
         facts[:i18n].each { link_i18n(file, it) }
-        (facts[:i18n_candidates] || []).each { link_i18n(file, it) if i18n_wrappers.include?(it[:fn]) }
+        (facts[:key_literals] || []).each { @graph.key_literals << [source_id(file, it[:from]), it[:key], file, it[:line]] }
+        (facts[:i18n_candidates] || []).each do |candidate|
+          wrapper = (facts[:i18n_wrappers] || []).find { it[:name] == candidate[:fn] } || i18n_wrappers[candidate[:fn]]
+          link_i18n(file, candidate.merge(key: "#{wrapper[:prefix]}#{candidate[:key]}#{wrapper[:suffix]}")) if wrapper
+        end
       end
 
       def link_imports(facts)
@@ -495,7 +499,7 @@ module Codegraph
       def route_helper_node(helper) = ensure_node("route_helper:#{helper}", "route_helper", helper, lang: nil)
 
       def i18n_wrappers
-        @i18n_wrappers ||= @facts.values.flat_map { it[:i18n_wrappers] || [] }.to_set
+        @i18n_wrappers ||= @facts.values.flat_map { it[:i18n_wrappers] || [] }.reverse.index_by { it[:name] }
       end
 
       def link_i18n(file, usage)

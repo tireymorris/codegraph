@@ -50,8 +50,10 @@ module Codegraph
         super_node: :visit_super,
         forwarding_super_node: :visit_super,
         block_node: :visit_block_node,
-        lambda_node: :visit_lambda
+        lambda_node: :visit_lambda,
+        string_node: :visit_string
       }.freeze
+      KEY_LITERAL = /\A[a-z_][\w-]*(\.[\w-]+)+\z/
 
       Context = Struct.new(:scope, :method_index, :singleton, :env, :view, :sclass, :class_methods, :factory, keyword_init: true) do
         def with(**changes) = Context.new(**to_h, **changes)
@@ -65,7 +67,7 @@ module Codegraph
         @view = view
         @facts = {
           file:, scopes: [{ id: ROOT, kind: :root, path: nil, parent: nil, line: 1 }],
-          methods: [], mixins: [], consts: [], dsl: [], calls: [], refs: [], ivars: [], strings: [], factories: [],
+          methods: [], mixins: [], consts: [], dsl: [], calls: [], refs: [], ivars: [], strings: [], i18n_wrappers: [], factories: [],
           errors: []
         }
         @visibility = {}
@@ -82,11 +84,20 @@ module Codegraph
       def visit(node, ctx)
         return unless node
 
+        (@local_strings ||= {})[[ctx.method_index, node.name]] = node.value if node.is_a?(Prism::LocalVariableWriteNode) && ctx.method_index
         handler = HANDLERS[node.type]
         handler ? send(handler, node, ctx) : visit_children(node, ctx)
       end
 
       def visit_children(node, ctx) = node.compact_child_nodes.each { visit(it, ctx) }
+
+      # Dotted literals may be translation keys passed around as data; the linker keeps only defined keys.
+      def visit_string(node, ctx)
+        value = node.unescaped
+        return unless value.valid_encoding? && value.match?(KEY_LITERAL) && !ctx.view
+
+        @facts[:strings] << { kind: :key_literal, value:, scope: ctx.scope, method: ctx.method_index, line: node.location.start_line, singleton: ctx.singleton }
+      end
 
       def visit_class(node, ctx)
         visit_const_ref(node.superclass, ctx) if node.superclass
@@ -332,6 +343,7 @@ module Codegraph
           record_raw_call(args.first.unescaped, receiver, node, ctx, via: "method")
         end
         record_strings(node, args, ctx)
+        record_factory_associations(node, args, ctx) if ctx.factory
         class_args = record_class_name_strings(args, ctx)
         @facts[:calls] << call_fact(name, receiver, node, ctx, args: args.size, safe: node.safe_navigation?,
                                                                class_arg: class_args.first, columns: column_args(node, args, ctx),
@@ -386,6 +398,90 @@ module Codegraph
         @facts[:calls] << call_fact(name, receiver, node, ctx, via:)
       end
 
+      # `t("a.#{x}")` and `t(:b, scope: [:a, var])` become key patterns with `*` for the parts only known at runtime.
+      def record_i18n(node, args, ctx)
+        args = [local_string(args.first, ctx), *args.drop(1)] if args.first.is_a?(Prism::LocalVariableReadNode)
+        options = args.grep(Prism::KeywordHashNode).flat_map(&:elements).grep(Prism::AssocNode)
+        scope = options.find { it.key.is_a?(Prism::SymbolNode) && it.key.unescaped == "scope" }&.value
+        keys = i18n_patterns(args.first, ctx)
+        keys = ["*"] if keys.empty? && scope
+        return if keys.empty?
+
+        record_i18n_wrapper(args.first, scope, ctx)
+
+        parts = if scope.is_a?(Prism::ArrayNode) then scope.elements.map { i18n_pattern(it) || "*" }
+                elsif scope then [i18n_pattern(scope) || "*"]
+                else []
+                end
+        keys.each do |key|
+          @facts[:strings] << { kind: :i18n, value: [*parts, key].join("."), scope: ctx.scope, method: ctx.method_index, line: node.location.start_line, singleton: ctx.singleton }
+        end
+      end
+
+      # A method that passes its first parameter (optionally inside an interpolated key) to `t` is a
+      # translation helper; calls to it with literal keys are linked by the linker.
+      def record_i18n_wrapper(arg, scope, ctx)
+        method = ctx.method_index && @facts[:methods][ctx.method_index]
+        param = method && method[:params].first
+        return unless param
+
+        prefix = if scope
+                   "#{Array(scope.is_a?(Prism::ArrayNode) ? scope.elements.map { i18n_pattern(it) } : i18n_pattern(scope)).join('.')}."
+                 else
+                   ""
+                 end
+        suffix = ""
+        if arg.is_a?(Prism::InterpolatedStringNode)
+          holes = arg.parts.grep_v(Prism::StringNode)
+          return unless holes.one? && param_read?(holes.first, param)
+
+          at = arg.parts.index(holes.first)
+          prefix += arg.parts[0...at].map(&:unescaped).join
+          suffix = arg.parts[(at + 1)..].map(&:unescaped).join
+        elsif !param_read?(arg, param)
+          return
+        end
+        return if prefix.include?("*") || suffix.include?("*")
+
+        @facts[:i18n_wrappers] << { name: method[:name], prefix:, suffix: }
+      end
+
+      def local_string(node, ctx)
+        @local_strings&.[]([ctx.method_index, node.name]) || node
+      end
+
+      def param_read?(node, param)
+        node = node.statements&.body&.first if node.is_a?(Prism::EmbeddedStatementsNode) && node.statements&.body&.one?
+        node = node.receiver while node.is_a?(Prism::CallNode) && node.receiver && node.arguments.nil?
+        node.is_a?(Prism::LocalVariableReadNode) && node.name.to_s == param
+      end
+
+      def i18n_patterns(node, ctx)
+        case node
+        when Prism::IfNode then [node.statements&.body&.last, node.subsequent&.then { it.is_a?(Prism::ElseNode) ? it.statements&.body&.last : it }].flat_map { i18n_patterns(it, ctx) }
+        when Prism::OrNode then i18n_patterns(node.left, ctx) + i18n_patterns(node.right, ctx)
+        when Prism::InterpolatedStringNode, Prism::InterpolatedSymbolNode
+          [node.parts.map { |part| part.is_a?(Prism::StringNode) ? part.unescaped : embedded_constant(part, ctx) || "*" }.join]
+        else [i18n_pattern(node)].compact
+        end
+      end
+
+      def embedded_constant(part, ctx)
+        read = part.is_a?(Prism::EmbeddedStatementsNode) && part.statements&.body&.one? ? part.statements.body.first : nil
+        value = read.is_a?(Prism::LocalVariableReadNode) ? local_string(read, ctx) : nil
+        value.is_a?(Prism::StringNode) ? value.unescaped : nil
+      end
+
+      def i18n_pattern(node)
+        case node
+        when Prism::StringNode, Prism::SymbolNode then node.unescaped
+        when Prism::InterpolatedStringNode, Prism::InterpolatedSymbolNode
+          node.parts.map { it.is_a?(Prism::StringNode) ? it.unescaped : "*" }.join
+        when Prism::OrNode then i18n_pattern(node.right)
+        when Prism::CallNode then node.name == :fetch && node.arguments ? i18n_pattern(node.arguments.arguments.last) : nil
+        end
+      end
+
       def record_strings(node, args, ctx)
         first = args.first
         if first.is_a?(Prism::KeywordHashNode) && %i[render render_to_string].include?(node.name)
@@ -396,15 +492,17 @@ module Codegraph
           kind = options[:partial] ? :render_partial : :render
           return @facts[:strings] << { kind:, value: value.to_s, scope: ctx.scope, method: ctx.method_index, line: node.location.start_line, singleton: ctx.singleton }
         end
+        @facts[:strings] << { kind: :i18n_candidate, fn: node.name.to_s, value: first.unescaped, scope: ctx.scope, method: ctx.method_index, line: node.location.start_line, singleton: ctx.singleton } if node.receiver.nil? && (first.is_a?(Prism::StringNode) || first.is_a?(Prism::SymbolNode)) && first.unescaped.match?(/\A[a-z_]\w*(\.\w+)*\z/) && %i[t translate].exclude?(node.name)
+        return record_i18n(node, args, ctx) if %i[t translate].include?(node.name) && [nil, "I18n"].include?(node.receiver && const_path(node.receiver))
         return unless first.is_a?(Prism::StringNode) || first.is_a?(Prism::SymbolNode)
 
         value = first.unescaped
         receiver = node.receiver && const_path(node.receiver)
         kind =
-          if %i[t translate].include?(node.name) && [nil, "I18n"].include?(receiver)
-            :i18n
-          elsif receiver == "Flipper" && %i[enabled? enable disable [] enable_actor disable_actor].include?(node.name)
+          if receiver == "Flipper" && %i[enabled? enable disable [] enable_actor disable_actor].include?(node.name)
             :flag
+          elsif FACTORY_METHODS.include?(node.name) && first.is_a?(Prism::SymbolNode) && [nil, "FactoryBot"].include?(receiver)
+            :factory
           elsif %i[render render_to_string].include?(node.name) && node.receiver.nil?
             :render
           elsif %i[redirect_to].include?(node.name)
@@ -417,6 +515,25 @@ module Codegraph
         @facts[:strings] << {
           kind:, value:, scope: ctx.scope, method: ctx.method_index, line: node.location.start_line, singleton: ctx.singleton
         }
+      end
+
+      # Inside a factory, a bare attribute naming another factory is an implicit association, and
+      # `factory: :name` an explicit one; the linker keeps only names that are real factories.
+      def record_factory_associations(node, args, ctx)
+        names = []
+        names << node.name.to_s if node.receiver.nil? && args.empty? && node.block.nil?
+        args.grep(Prism::KeywordHashNode).each do |hash|
+          hash.elements.each do |pair|
+            next unless pair.is_a?(Prism::AssocNode) && pair.key.is_a?(Prism::SymbolNode) && pair.key.unescaped == "factory"
+
+            value = pair.value.is_a?(Prism::ArrayNode) ? pair.value.elements.first : pair.value
+            names << value.unescaped if value.is_a?(Prism::SymbolNode)
+          end
+        end
+        names << args.first.unescaped if node.name == :association && args.first.is_a?(Prism::SymbolNode) && names.empty?
+        names.each do |name|
+          @facts[:strings] << { kind: :factory, value: name, scope: ctx.scope, method: ctx.method_index, line: node.location.start_line, singleton: ctx.singleton }
+        end
       end
 
       def call_fact(name, receiver, node, ctx, **extra)

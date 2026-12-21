@@ -9,7 +9,7 @@ module Codegraph
     class Views
       VIEW_OWNER = "ActionView::Base"
       CONTEXT_FILE = "(view_context)"
-      EXTENSIONS = %w[.html.erb .text.erb .erb .js.erb .json.jbuilder .turbo_stream.erb .xml.builder].freeze
+      EXTENSIONS = %w[.html.erb .text.erb .js.erb .json.jbuilder .turbo_stream.erb .xml.builder .erb].freeze
       PACK_EXTENSIONS = %w[.js .ts .mjs .vue .jsx .tsx].freeze
 
       def initialize(root:)

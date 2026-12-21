@@ -12,7 +12,7 @@ module Codegraph
   module JS
     # Extracts per-file facts with extract.mjs (cached by content digest) and links them into the graph.
     class Indexer
-      ROOTS = %w[app/javascript spec/javascript stories].freeze
+      ROOTS = %w[app/javascript app/assets/javascripts spec/javascript stories].freeze
       EXTENSIONS = %w[js mjs ts vue].freeze
       EXCLUDE = /(^|\/)(node_modules|coverage|builds?|vite-[^\/]+|dist)\//
       EXTRACTOR = File.expand_path("../../../js/extract.mjs", __dir__)

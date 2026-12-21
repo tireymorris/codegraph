@@ -10,6 +10,7 @@ require_relative "ruby/linker"
 require_relative "rails/schema"
 require_relative "rails/routes"
 require_relative "rails/views"
+require_relative "rails/locales"
 require_relative "js/indexer"
 require_relative "cross_stack"
 
@@ -18,8 +19,8 @@ module Codegraph
   # files; linking is whole-program (a few seconds) because one edit can change resolution anywhere.
   class Indexer
     RUBY_GLOB = "{app,lib,config,spec}/**/*.{rb,rake,jbuilder}"
-    WATCH_GLOBS = [RUBY_GLOB, "app/views/**/*.erb", "db/schema.rb", "app/javascript/**/*.{js,mjs,ts,vue}",
-                   "spec/javascript/**/*.{js,mjs,ts,vue}"].freeze
+    WATCH_GLOBS = [RUBY_GLOB, "app/views/**/*.erb", "db/schema.rb", "app/javascript/**/*.{js,mjs,ts,vue}", "app/assets/javascripts/**/*.js",
+                   "spec/javascript/**/*.{js,mjs,ts,vue}", Rails::Locales::GLOB].freeze
     CACHE_VERSION = Digest::SHA256.hexdigest(Dir[File.join(__dir__, "**/*.{rb,mjs}"), File.join(__dir__, "../../js/*.mjs")].sort.map { File.read(it) }.join)
 
     def initialize(root:, cache_dir: File.join(root, "tmp/codegraph"), log: $stderr)
@@ -48,6 +49,7 @@ module Codegraph
         Ruby::Linker.new(facts, graph:, schema: Rails::Schema.new(root: @root), routes: Rails::Routes.new(root: @root).routes, views:).link
         JS::Indexer.new(root: @root, cache_dir: File.join(@cache_dir, "js")).index(graph)
         CrossStack.new(graph).link
+        Rails::Locales.new(root: @root).link(graph)
       end
       graph.fingerprint = fingerprint
       File.binwrite(graph_path, Marshal.dump(graph))

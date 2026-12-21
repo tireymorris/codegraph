@@ -201,6 +201,8 @@ module Codegraph
           @graph.add_node(id, kind: :factory, name: fact[:name], lang: :ruby, file: fact[:file], line: fact[:line], aliases: fact[:aliases].presence)
           qname = @factories[fact[:name]]
           @graph.add_edge(id, "rb:#{qname}", :builds, file: fact[:file], line: fact[:line]) if qname
+          parent = factory_names[(fact[:parent_option].presence || fact[:parent]).to_s]
+          @graph.add_edge(id, "factory:#{parent}", :inherits, file: fact[:file], line: fact[:line]) if parent
         end
       end
 
@@ -354,21 +356,47 @@ module Codegraph
         @calls_by_method[method[:file]][method[:index]] || []
       end
 
+      # Controller and mailer lazy lookups: `t(".done")` in Admin::TripsController#update → admin.trips.update.done.
+      def action_i18n_prefix(file, string)
+        method = string[:method] && @facts.dig(file, :methods, string[:method])
+        return unless method && !string[:singleton]
+
+        owner = @program.owner_of(file, method[:scope])
+        return unless owner.end_with?("Controller", "Mailer")
+
+        "#{owner.delete_suffix('Controller').underscore.tr('/', '.')}.#{method[:name]}"
+      end
+
       def emit_string(file, string)
         from = caller_id(file, string[:scope], string[:method], line: string[:line])
         case string[:kind]
         when :i18n
           key = string[:value].to_s
-          return if key.start_with?(".") && !@view_contexts.key?(file)
+          if key.start_with?(".")
+            prefix = @view_contexts.dig(file, :i18n_prefix) || action_i18n_prefix(file, string)
+            return unless prefix
 
-          key = "#{@view_contexts[file][:i18n_prefix]}#{key}" if key.start_with?(".") && @view_contexts[file]
+            key = "#{prefix}#{key}"
+          end
           id = "i18n:#{key}"
-          @graph.add_node(id, kind: :i18n_key, name: key, lang: :yaml) unless @graph.node?(id)
-          @graph.add_edge(from, id, :translates, file:, line: string[:line])
+          @graph.add_node(id, kind: :i18n_key, name: key, lang: :yaml, dynamic: key.include?("*") || nil) unless @graph.node?(id)
+          @graph.add_edge(from, id, :translates, file:, line: string[:line], dynamic: key.include?("*") || nil)
+        when :key_literal
+          @graph.key_literals << [from, string[:value], file, string[:line]]
+        when :i18n_candidate
+          wrapper = ruby_i18n_wrappers[string[:fn]]
+          return unless wrapper
+
+          key = "#{wrapper[:prefix]}#{string[:value]}#{wrapper[:suffix]}"
+          @graph.add_node("i18n:#{key}", kind: :i18n_key, name: key, lang: :yaml) unless @graph.node?("i18n:#{key}")
+          @graph.add_edge(from, "i18n:#{key}", :translates, file:, line: string[:line], via: string[:fn])
         when :flag
           id = "flag:#{string[:value]}"
           @graph.add_node(id, kind: :flag, name: string[:value].to_s, lang: :ruby) unless @graph.node?(id)
           @graph.add_edge(from, id, :uses_flag, file:, line: string[:line])
+        when :factory
+          name = factory_names[string[:value].to_s]
+          @graph.add_edge(from, "factory:#{name}", :uses_factory, file:, line: string[:line]) if name
         when :render, :render_partial, :vite
           @pending_strings << string.merge(file:, from:)
         end
@@ -551,6 +579,20 @@ module Codegraph
 
           table[fact[:name]] ||= qname
           fact[:aliases].each { table[it] ||= qname }
+        end
+      end
+
+      def ruby_i18n_wrappers
+        @ruby_i18n_wrappers ||= begin
+          wrappers = @facts.values.flat_map { it[:i18n_wrappers] || [] }
+          wrappers.group_by { it[:name] }.select { |_, found| found.uniq.one? }.transform_values(&:first)
+        end
+      end
+
+      def factory_names
+        @factory_names ||= @factory_facts.each_with_object({}) do |fact, table|
+          table[fact[:name]] = fact[:name]
+          fact[:aliases].each { table[it] ||= fact[:name] }
         end
       end
 

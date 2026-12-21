@@ -95,6 +95,7 @@ RSpec.describe Codegraph::Ruby::Linker do
           def show
             @order = Order.find(params[:id])
             Orders::CloseService.call(@order)
+            flash[:notice] = t(".closed")
           end
         end
       RUBY
@@ -106,13 +107,22 @@ RSpec.describe Codegraph::Ruby::Linker do
           it { expect(order.owner_name).to be_present }
         end
       RUBY
-      "spec/factories/orders.rb" => "FactoryBot.define do\n  factory :order do\n  end\nend\n"
+      "spec/factories/orders.rb" => "FactoryBot.define do\n  factory :order do\n    user\n  end\n\n  factory :user do\n  end\nend\n"
     }
   end
 
   def edge?(from, to, type) = graph.out_edges(from, type:).any? { it[:to] == to }
 
   def call_confidence(from, to) = graph.out_edges(from, type: :calls).find { it[:to] == to }&.dig(:props, :confidence)
+
+  it "links factory call sites and implicit factory associations" do
+    expect(edge?("spec:spec/models/order_spec.rb", "factory:order", :uses_factory)).to be(true)
+    expect(graph.in_edges("factory:user", type: :uses_factory)).not_to be_empty
+  end
+
+  it "resolves controller lazy translation keys to controller.action" do
+    expect(edge?("rb:OrdersController#show", "i18n:orders.show.closed", :translates)).to be(true)
+  end
 
   it "resolves calls through association return types" do
     expect(call_confidence("rb:Order#owner_name", "rb:User#display_name")).to eq(:inferred)

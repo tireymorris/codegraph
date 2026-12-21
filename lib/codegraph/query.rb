@@ -7,10 +7,12 @@ module Codegraph
   class Query
     USAGE_EDGES = %i[
       calls dispatches callback routes_to delegates_to alias_of super references instantiates renders mounts
-      uses_route writes_column reads_column maps_to_column imports exports listens emits commits maps_getter fetches resolves_to translates tests builds
-      association includes extends prepends inherits
+      uses_route uses_factory writes_column reads_column maps_to_column imports exports listens emits commits maps_getter fetches resolves_to translates tests builds
+      association includes extends prepends inherits uses_flag backed_by implemented_by
     ].freeze
     IMPACT_EDGES = (USAGE_EDGES - %i[association exports]).freeze
+    # Keys Rails and common gems look up by convention rather than through a `t` call.
+    CONVENTIONAL_I18N = /\A(activerecord|activemodel|errors|date|time|datetime|number|helpers|support|i18n|devise|views\.pagination|[a-z_]+_mailer\.[a-z_]+\.subject)(\.|\z)/
     LIVE_ENTRY_KINDS = %i[route spec view file].freeze
     VUE_HOOKS = %w[
       data setup render mounted created beforeCreate beforeMount beforeUpdate updated beforeDestroy destroyed
@@ -57,8 +59,13 @@ module Codegraph
       node = resolve(target)
       types &&= Array(types).map(&:to_sym)
       edges = incoming_usages(node).select { types.nil? || types.include?(it[:type]) }
-      lines = edges.first(limit).map { edge_line(it, :from) }
       header = "#{edges.size} reference(s) to #{node[:id]}"
+      if (subclass = inherited_owner(target, node))
+        receivers = descendants_of(subclass) << subclass
+        edges = edges.select { receivers.include?(it[:props][:receiver]) }
+        header = "#{edges.size} reference(s) to #{node[:id]} with receiver #{subclass} or a subclass"
+      end
+      lines = edges.first(limit).map { edge_line(it, :from) }
       if include_name_only
         sites = name_only_sites(node)
         lines += sites.first(limit).map { |from, file, line, receiver, _| "name-only  #{from}  #{file}:#{line}#{" (receiver #{receiver})" if receiver}" }
@@ -108,24 +115,30 @@ module Codegraph
       node = resolve(start)
       types &&= Array(types).map(&:to_sym)
       seen = { node[:id] => true }
+      children = Hash.new { |hash, key| hash[key] = [] }
       frontier = [node[:id]]
-      lines = []
+      count = 0
       depth.to_i.times do |level|
         next_frontier = []
         frontier.each do |id|
-          step_edges(id, direction, types).each do |edge|
+          step_edges(id, direction, types, start: level.zero?).each do |edge|
             other = direction == "in" ? edge[:from] : edge[:to]
-            next if seen[other]
+            next if seen[other] || count >= limit
 
             seen[other] = true
+            count += 1
             next_frontier << other
-            lines << "#{'  ' * level}#{edge[:type]} #{other}#{" (#{edge[:file]}:#{edge[:line]})" if edge[:file]}"
-            return (lines << "… truncated at #{limit}").join("\n") if lines.size >= limit
+            children[id] << [edge, other]
           end
         end
         frontier = next_frontier
       end
-      lines.empty? ? "Nothing reachable from #{node[:id]}." : lines.join("\n")
+      return "Nothing reachable from #{node[:id]}." if count.zero?
+
+      lines = [node[:id]]
+      render_tree(children, node[:id], 1, lines)
+      lines << "… truncated at #{limit}" if count >= limit
+      lines.join("\n")
     end
 
     def path(from:, to:, types: nil, max_depth: 8)
@@ -134,10 +147,10 @@ module Codegraph
       types &&= Array(types).map(&:to_sym)
       parents = { source[:id] => nil }
       frontier = [source[:id]]
-      max_depth.to_i.times do
+      max_depth.to_i.times do |level|
         next_frontier = []
         frontier.each do |id|
-          step_edges(id, "out", types).each do |edge|
+          step_edges(id, "out", types, start: level.zero?).each do |edge|
             next if parents.key?(edge[:to])
 
             parents[edge[:to]] = edge
@@ -225,6 +238,9 @@ module Codegraph
       %w[rb: js: vue: route: view: spec: db: factory: flag: i18n: vuex: url: pkg: file:].each do |prefix|
         return @graph.node("#{prefix}#{target}") if @graph.node?("#{prefix}#{target}")
       end
+      inherited = inherited_method(target)
+      return inherited if inherited
+
       matches = @graph.nodes_named(target)
       matches = @graph.nodes_named(target.split(/[#.]/).last).select { it[:id].end_with?(target) } if matches.empty?
       raise NotFound, "No node matches #{target.inspect}. Try the search tool." if matches.empty?
@@ -233,10 +249,43 @@ module Codegraph
       preferred = matches.reject { it[:kind] == :external }
       return preferred.first if preferred.size == 1
 
-      raise NotFound, "Ambiguous #{target.inspect}; use an id:\n#{matches.first(20).map { node_line(it) }.join("\n")}"
+      raise NotFound, "Ambiguous #{target.inspect} (#{matches.size} matches); use an id:\n#{matches.first(20).map { node_line(it) }.join("\n")}"
     end
 
     private
+    # `rb:Sub#perform` where Sub only inherits #perform resolves to the nearest ancestor's definition.
+    def inherited_method(target)
+      owner, separator, name = target.delete_prefix("rb:").rpartition(/[#.]/)
+      return nil if owner.empty?
+
+      klass = @graph.node("rb:#{owner}")
+      ancestors = klass && Array(klass[:props][:ancestors])
+      ancestors&.each do |ancestor|
+        found = @graph.node("rb:#{ancestor}#{separator}#{name}")
+        return found if found
+      end
+      nil
+    end
+
+    def inherited_owner(target, node)
+      owner = target.to_s.delete_prefix("rb:").rpartition(/[#.]/).first
+      owner if node[:kind] == :method && owner.present? && @graph.node?("rb:#{owner}") && !node[:id].start_with?("rb:#{owner}#", "rb:#{owner}.")
+    end
+
+    def descendants_of(qname)
+      found = []
+      queue = ["rb:#{qname}"]
+      while (id = queue.shift)
+        @graph.in_edges(id, type: :inherits).each do |edge|
+          next if found.include?(edge[:from].delete_prefix("rb:"))
+
+          found << edge[:from].delete_prefix("rb:")
+          queue << edge[:from]
+        end
+      end
+      found
+    end
+
     def match_score(node, needle)
       id = node[:id].downcase
       name = node[:name].to_s.downcase
@@ -286,9 +335,24 @@ module Codegraph
       return true if %w[initialize perform call method_missing respond_to_missing? to_s as_json inspect].include?(name)
       return true if node[:lang] != :ruby && node[:id].include?(".props.")
       return true if node[:lang] != :ruby && (VUE_HOOKS.include?(name) || name.start_with?("watch:") || props[:section] == "watch")
-      return true if node[:locations].all? { it[:file].to_s.start_with?("spec/", "db/", "config/") }
+      return i18n_entry_point?(node) if node[:kind] == :i18n_key
+      return true if node[:kind] != :factory && node[:locations].all? { it[:file].to_s.start_with?("spec/", "db/", "config/") }
 
       @graph.out_edges(node[:id], type: :overrides).any?
+    end
+
+    def i18n_entry_point?(node)
+      return true if node[:props][:subtree] || node[:props][:dynamic] || node[:props][:gem] || node[:name].match?(CONVENTIONAL_I18N)
+
+      segments = node[:name].split(".")
+      return true if (1...segments.size).any? { @graph.in_edges("i18n:#{segments.first(it).join('.')}", type: :translates).any? }
+
+      @i18n_patterns ||= @graph.nodes.each_value.filter_map do |other|
+        next unless other[:kind] == :i18n_key && other[:props][:dynamic] && other[:name].split(".").any? { it.match?(/\A[\w-]+\z/) }
+
+        /\A#{Regexp.escape(other[:name]).gsub('\*', '[^.]*')}(\.|\z)/
+      end
+      @i18n_patterns.any? { node[:name].match?(it) }
     end
 
     def impact_seeds(node)
@@ -298,9 +362,20 @@ module Codegraph
       seeds
     end
 
-    def step_edges(id, direction, types)
+    # Containment isn't flow: walking class → member would fake paths through every method of a referenced
+    # class, so it is only followed from the start node unless asked for.
+    def step_edges(id, direction, types, start: false)
       edges = direction == "in" ? @graph.in_edges(id) : @graph.out_edges(id)
-      types ? edges.select { types.include?(it[:type]) } : edges
+      return edges.select { types.include?(it[:type]) } if types
+
+      edges.reject { it[:type] == :calls_unresolved || (it[:type] == :contains && !start) }
+    end
+
+    def render_tree(children, id, level, lines)
+      children[id].each do |edge, other|
+        lines << "#{'  ' * level}#{edge[:type]} #{other}#{" (#{edge[:file]}:#{edge[:line]})" if edge[:file]}"
+        render_tree(children, other, level + 1, lines)
+      end
     end
 
     def render_path(parents, target)

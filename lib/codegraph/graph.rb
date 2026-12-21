@@ -6,6 +6,9 @@ module Codegraph
   class Graph
     attr_reader :nodes, :edges
     attr_accessor :unresolved, :fingerprint
+    attr_writer :key_literals
+
+    def key_literals = @key_literals ||= []
 
     def initialize
       @nodes = {}
