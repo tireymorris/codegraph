@@ -131,4 +131,45 @@ RSpec.describe Codegraph::JS::Indexer do
       expect(required).to contain_exactly("js:app/assets/javascripts/widgets/modal.js", "js:app/assets/javascripts/menu.js")
     end
   end
+
+  describe "indirect member use" do
+    let(:sources) do
+      {
+        "app/javascript/api.js" => "export default {\n  download() { this.trigger(); },\n  trigger() {},\n};\n",
+        "app/javascript/forms.js" => "class Forms {\n  static confirm() {}\n  static reset() {}\n  static orphan() {}\n}\ndocument.addEventListener('click', Forms.confirm);\nwindow.forms = Forms;\n",
+        "app/javascript/searchable.js" => "export default { methods: { search() { this.beforeSearch(); return this.searchBody; }, beforeSearch() {} } };\n",
+        "app/javascript/table.vue" => <<~VUE,
+          <template><div /></template>
+          <script>
+          import searchable from "./searchable.js";
+          export default { mixins: [searchable], computed: { searchBody() { return 1; } }, methods: { beforeSearch() {} } };
+          </script>
+        VUE
+        "app/views/forms/show.html.erb" => "<p><%= form.orphan(1) %></p>\n<script>\n  window.forms.reset();\n</script>\n"
+      }
+    end
+
+    def users(id) = graph.in_edges(id).reject { %i[contains exports].include?(it[:type]) }.pluck(:from)
+
+    it "resolves this inside a plain exported object" do
+      expect(users("js:app/javascript/api.js#default.trigger")).to eq ["js:app/javascript/api.js#default.download"]
+    end
+
+    it "links a class member passed as a value" do
+      expect(users("js:app/javascript/forms.js#Forms.confirm")).to eq ["js:app/javascript/forms.js"]
+    end
+
+    it "links a mixin's this.x to the component that defines x" do
+      table = graph.nodes.keys.grep(/table\.vue#.*(beforeSearch|searchBody)\z/)
+
+      expect(table.size).to eq 2
+      expect(table.map { users(it).size }).to all(be_positive)
+    end
+
+    it "counts calls made from inline scripts in ERB, but not from the ERB tags" do
+      called = graph.edges.select { it[:from] == "view:app/views/forms/show.html.erb" }.map { [it[:to], it[:line]] }
+
+      expect(called).to eq [["name:reset", 3]]
+    end
+  end
 end

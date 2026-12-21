@@ -15,27 +15,29 @@ module Codegraph
     TARGET_DOC = "Node id (rb:Foo::Bar, rb:Foo#bar, rb:Foo.bar, js:<path>, vue:<path>, route:GET /path, " \
       "view:<path>, db:table, factory:name, i18n:key) or a name to resolve."
 
+    LIMIT = { type: "integer", description: "Cap on listed rows (per section). Omit for all; a capped list says how many it left out." }.freeze
+
     TOOLS = [
       ["search", "Find symbols (classes, methods, components, routes, tables, …) by name or id fragment.",
-       { query: { type: "string" }, kind: { type: "string", description: "Optional node kind filter (class, module, method, route, vue_component, js_function, table, …)" }, limit: { type: "integer" } }, %w[query]],
+       { query: { type: "string" }, kind: { type: "string", description: "Optional node kind filter (class, module, method, route, vue_component, js_function, table, …)" }, limit: LIMIT }, %w[query]],
       ["describe", "Show a node: locations, props, ancestors (classes), edge counts in/out.",
        { target: { type: "string", description: TARGET_DOC } }, %w[target]],
       ["references", "Who uses this node (callers, referrers, routes, renders, importers…), with file:line and confidence (exact/inferred/heuristic). include_name_only adds call sites whose receiver type couldn't be inferred but whose method name matches.",
-       { target: { type: "string", description: TARGET_DOC }, types: { type: "array", items: { type: "string" }, description: TYPES_DOC }, include_name_only: { type: "boolean" }, limit: { type: "integer" } }, %w[target]],
+       { target: { type: "string", description: TARGET_DOC }, types: { type: "array", items: { type: "string" }, description: TYPES_DOC }, include_name_only: { type: "boolean" }, limit: LIMIT }, %w[target]],
       ["outgoing", "What this node uses (callees, referenced constants, rendered views, imports…).",
-       { target: { type: "string", description: TARGET_DOC }, types: { type: "array", items: { type: "string" }, description: TYPES_DOC }, limit: { type: "integer" } }, %w[target]],
+       { target: { type: "string", description: TARGET_DOC }, types: { type: "array", items: { type: "string" }, description: TYPES_DOC }, limit: LIMIT }, %w[target]],
       ["hierarchy", "Ancestors (method resolution order) and/or all descendants/includers of a class or module.",
        { target: { type: "string", description: TARGET_DOC }, direction: { type: "string", enum: %w[up down both] } }, %w[target]],
       ["members", "Methods/constants/nested classes of a class or module, including Rails-generated ones (associations, columns, scopes, enums, delegates). inherited=true walks the ancestor chain.",
        { target: { type: "string", description: TARGET_DOC }, inherited: { type: "boolean" }, include_generated: { type: "boolean" } }, %w[target]],
       ["traverse", "Breadth-first walk from a node along chosen edge types (direction out or in), e.g. transitive callees, or route → action → view → pack → components.",
-       { start: { type: "string", description: TARGET_DOC }, types: { type: "array", items: { type: "string" }, description: TYPES_DOC }, direction: { type: "string", enum: %w[out in] }, depth: { type: "integer" }, limit: { type: "integer" } }, %w[start]],
+       { start: { type: "string", description: TARGET_DOC }, types: { type: "array", items: { type: "string" }, description: TYPES_DOC }, direction: { type: "string", enum: %w[out in] }, depth: { type: "integer" }, limit: LIMIT }, %w[start]],
       ["path", "Shortest path between two nodes following outgoing edges (e.g. does controller action X ever reach service Y?).",
        { from: { type: "string" }, to: { type: "string" }, types: { type: "array", items: { type: "string" }, description: TYPES_DOC }, max_depth: { type: "integer" } }, %w[from to]],
       ["impact", "Change impact: everything that transitively depends on a node (callers, routes, views, specs, components), grouped by kind with hop distance.",
-       { target: { type: "string", description: TARGET_DOC }, depth: { type: "integer" }, limit: { type: "integer" } }, %w[target]],
-      ["unused", "Dead-code candidates: definitions with no incoming usage edges (entry points like controller actions, jobs, overrides excluded), split into truly unreferenced vs name-matched only.",
-       { kind: { type: "string", description: "method (default), class, module, js_function, vue_component, constant, factory, i18n_key, vuex_getter…; \"route\" lists routes to controller actions that have no method or template" }, path_prefix: { type: "string" }, limit: { type: "integer" } }, []],
+       { target: { type: "string", description: TARGET_DOC }, depth: { type: "integer" }, limit: LIMIT }, %w[target]],
+      ["unused", "Dead-code candidates: definitions with no incoming usage edges (entry points like controller actions, jobs, overrides excluded), split into truly unreferenced, name-matched only, and used only by specs.",
+       { kind: { type: "string", description: "method (default), class, module, js_function, vue_component, constant, factory, i18n_key, vuex_getter…; \"route\" lists routes to controller actions that have no method or template" }, path_prefix: { type: "string" }, limit: LIMIT }, []],
       ["outline", "Every indexed definition in a file with line ranges.",
        { file: { type: "string", description: "Repo-relative path" } }, %w[file]],
       ["stats", "Graph size, node kinds, edge types and call-resolution confidence breakdown.", {}, []],

@@ -52,7 +52,7 @@ module Codegraph
         Rails::Locales.new(root: @root).link(graph)
       end
       graph.fingerprint = fingerprint
-      File.binwrite(graph_path, Marshal.dump(graph))
+      write_atomically(graph_path, Marshal.dump(graph))
       @log&.puts("codegraph: indexed in #{(monotonic - started).round(1)}s (#{graph.nodes.size} nodes, #{graph.edges.size} edges)")
       graph
     end
@@ -66,6 +66,13 @@ module Codegraph
 
     private
     def ruby_executables = Dir["{exe,bin}/*"].select { File.file?(it) && File.extname(it).empty? && File.open(it, &:gets).to_s.match?(/\A#!.*ruby/) }
+
+    # A server and a CLI run can index the same project at once.
+    def write_atomically(path, data)
+      temporary = "#{path}.#{Process.pid}"
+      File.binwrite(temporary, data)
+      File.rename(temporary, path)
+    end
 
     def monotonic = Process.clock_gettime(Process::CLOCK_MONOTONIC)
 
@@ -102,7 +109,7 @@ module Codegraph
         fresh[file] = entry
         [file, entry[:facts]]
       end
-      File.binwrite(cache_path, Marshal.dump({ version: CACHE_VERSION, entries: fresh }))
+      write_atomically(cache_path, Marshal.dump({ version: CACHE_VERSION, entries: fresh }))
       facts
     end
   end

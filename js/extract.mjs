@@ -1149,7 +1149,8 @@ class ScriptExtractor {
     const classKey = from?.split(".")[0];
     const classDecl = this.facts.decls.find((d) => d.key === classKey && d.kind === "class");
     if (classDecl && this.declKeys.has(`${classKey}.${name}`)) return { decl: `${classKey}.${name}` };
-    return null;
+    const sibling = from?.includes(".") && `${from.slice(0, from.lastIndexOf("."))}.${name}`;
+    return sibling && this.declKeys.has(sibling) ? { decl: sibling } : null;
   }
 
   visitors() {
@@ -1182,6 +1183,9 @@ class ScriptExtractor {
         const key = destructured ? (self.declKeys.has(node.name) ? node.name : null) : self.declOf.get(binding.path.node);
         if (!key || key === from) return;
         if (key === self.propsVar && !(isMemberExpression(parent) && parent.object === node && !parent.computed)) self.passesAllProps = { from, line };
+        const member = isMemberExpression(parent) && parent.object === node && !parent.computed && `${key}.${parent.property.name}`;
+        if (member && self.declKeys.has(member) && member !== from)
+          self.facts.addRef(from, { decl: member }, isCallee(path.parentPath.parent, parent) ? "call" : "ref", line);
         self.facts.addRef(from, { decl: key }, isCallee(parent, node) ? (parent.type === "NewExpression" ? "new" : "call") : "ref", line);
       },
       ObjectPattern(path) {

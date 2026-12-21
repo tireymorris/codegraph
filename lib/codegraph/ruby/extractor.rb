@@ -48,6 +48,9 @@ module Codegraph
         instance_variable_write_node: :visit_ivar_write,
         instance_variable_or_write_node: :visit_ivar_write,
         multi_write_node: :visit_multi_write,
+        call_or_write_node: :visit_attribute_update,
+        call_and_write_node: :visit_attribute_update,
+        call_operator_write_node: :visit_attribute_update,
         alias_method_node: :visit_alias,
         super_node: :visit_super,
         forwarding_super_node: :visit_super,
@@ -99,6 +102,7 @@ module Codegraph
         return unless value.valid_encoding?
 
         @facts[:strings] << { kind: :path_literal, value:, scope: ctx.scope, method: ctx.method_index, line: node.location.start_line, singleton: ctx.singleton } if value.match?(PATH_LITERAL)
+        @facts[:refs] << { scope: ctx.scope, method: ctx.method_index, const: { path: value, scope: ROOT }, line: node.location.start_line, string: true } if value.include?("::") && value.match?(CLASS_NAME)
         return unless value.match?(KEY_LITERAL) && !ctx.view
 
         @facts[:strings] << { kind: :key_literal, value:, scope: ctx.scope, method: ctx.method_index, line: node.location.start_line, singleton: ctx.singleton }
@@ -286,8 +290,16 @@ module Codegraph
         if ref
           @facts[:refs] << { scope: ctx.scope, method: ctx.method_index, const: ref, line: node.location.start_line }
         else
+          record_raw_call("::#{node.name}", type_of(node.parent, ctx), node, ctx)
           visit_children(node, ctx)
         end
+      end
+
+      # `order.total ||= 1` both reads and writes the attribute.
+      def visit_attribute_update(node, ctx)
+        receiver = node.receiver ? type_of(node.receiver, ctx) : [:self]
+        [node.read_name, node.write_name].each { record_raw_call(it.to_s, receiver, node, ctx) }
+        visit_children(node, ctx)
       end
 
       def visit_const_write(node, ctx)
@@ -354,7 +366,9 @@ module Codegraph
         elsif node.name == :method && args.first.is_a?(Prism::SymbolNode)
           record_raw_call(args.first.unescaped, receiver, node, ctx, via: "method")
         end
+        record_raw_call("new", type_of(args.first, ctx), node, ctx, via: "raise") if node.name == :raise && args.first && const_path(args.first)
         record_strings(node, args, ctx)
+        record_const_get(node, args, ctx) if node.name == :const_get
         record_factory_associations(node, args, ctx) if ctx.factory
         class_args = record_class_name_strings(args, ctx)
         @facts[:calls] << call_fact(name, receiver, node, ctx, args: args.size, safe: node.safe_navigation?,
@@ -380,7 +394,7 @@ module Codegraph
         args.filter_map do |arg|
           next unless arg.is_a?(Prism::StringNode) && arg.unescaped.match?(CLASS_NAME)
 
-          @facts[:refs] << { scope: ctx.scope, method: ctx.method_index, const: { path: arg.unescaped, scope: ROOT }, line: arg.location.start_line, string: true }
+          @facts[:refs] << { scope: ctx.scope, method: ctx.method_index, const: { path: arg.unescaped, scope: ROOT }, line: arg.location.start_line, string: true } unless arg.unescaped.include?("::")
           arg.unescaped
         end
       end
@@ -561,6 +575,14 @@ module Codegraph
         visit_children(node, ctx)
       end
 
+      # `Providers.const_get("#{name}Provider")` names a class under Providers.
+      def record_const_get(node, args, ctx)
+        return unless (path = const_path(node.receiver)) && args.first
+
+        tail = i18n_patterns(args.first, ctx).presence || ["*"]
+        tail.each { record_string(:class_pattern, "::#{it}", node, ctx, namespace: { path:, scope: ctx.scope }) }
+      end
+
       def record_string(kind, value, node, ctx, **)
         @facts[:strings] << { kind:, value:, scope: ctx.scope, method: ctx.method_index, line: node.location.start_line, singleton: ctx.singleton, ** }
       end
@@ -611,11 +633,16 @@ module Codegraph
         when Prism::RangeNode then [:lit, "Range"]
         when Prism::ParenthesesNode then node.body.is_a?(Prism::StatementsNode) ? type_of(node.body.body.last, ctx) : nil
         when Prism::StatementsNode then type_of(node.body.last, ctx)
-        when Prism::OrNode then type_of(node.left, ctx) || type_of(node.right, ctx)
+        when Prism::OrNode then either(type_of(node.left, ctx), type_of(node.right, ctx))
+        when Prism::AndNode then type_of(node.right, ctx)
+        when Prism::IfNode then either(type_of(node.statements, ctx), type_of(node.subsequent, ctx))
+        when Prism::UnlessNode then either(type_of(node.statements, ctx), type_of(node.else_clause, ctx))
+        when Prism::CaseNode then [*node.conditions, node.else_clause].map { type_of(it, ctx) }.reduce { |left, right| either(left, right) }
+        when Prism::ReturnNode then type_of(node.arguments.arguments.first, ctx) if node.arguments&.arguments&.one?
         when Prism::InstanceVariableOrWriteNode, Prism::LocalVariableOrWriteNode, Prism::LocalVariableWriteNode,
              Prism::InstanceVariableWriteNode
           type_of(node.value, ctx)
-        when Prism::BeginNode then type_of(node.statements, ctx)
+        when Prism::BeginNode, Prism::WhenNode, Prism::ElseNode then type_of(node.statements, ctx)
         end
       end
 
@@ -643,15 +670,28 @@ module Codegraph
       def return_type(body, ctx)
         last = body.is_a?(Prism::StatementsNode) ? body.body.last : body
         last = last.statements&.body&.last if last.is_a?(Prism::BeginNode)
-        type_of(last, ctx)
+        returned_early(body).map { type_of(it, ctx) }.reduce(type_of(last, ctx)) { |left, right| either(left, right) }
+      end
+
+      def returned_early(node)
+        return [] if node.nil? || node.is_a?(Prism::DefNode) || node.is_a?(Prism::LambdaNode)
+        return [node] if node.is_a?(Prism::ReturnNode)
+
+        node.compact_child_nodes.flat_map { returned_early(it) }
       end
 
       def merge_types(existing, incoming, defined)
         return incoming unless defined
         return existing if incoming.nil? || existing == incoming
-        return incoming if existing.nil?
 
-        [:or, existing, incoming]
+        either(existing, incoming)
+      end
+
+      # Any of several types, unlike `:or`, whose right side is only a guess for when the left is unknown.
+      def either(left, right)
+        return left || right if left.nil? || right.nil? || left == right
+
+        [:either, left, right]
       end
 
       def add_scope(kind, path, ctx, node, **extra)

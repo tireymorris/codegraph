@@ -112,6 +112,12 @@ module Codegraph
         nil
       end
 
+      # `Current.user` reaches the instance method: CurrentAttributes forwards class calls to its instance.
+      def lookup_on_class(qname, name)
+        lookup(qname, name, singleton: true) ||
+          (lookup(qname, name, singleton: false) if ancestors(qname).include?("ActiveSupport::CurrentAttributes"))
+      end
+
       def add_method(owner, side, name, record)
         ((@methods[owner] ||= {})[side] ||= {})[name] ||= record
       end
@@ -179,7 +185,7 @@ module Codegraph
           facts[:consts].each do |fact|
             owner = @scopes[[file, fact[:scope]]].qname
             qname = [owner, fact[:name]].reject(&:empty?).join("::")
-            qname = fact[:name].delete_prefix("::") if fact[:name].start_with?("::")
+            qname = qualify(fact[:name], owner, file, fact[:scope]) if fact[:name].include?("::")
             @consts[qname] ||= fact.merge(file:, qname:)
           end
         end

@@ -223,6 +223,8 @@ module Codegraph
         CONDITION_KEYS.each do |key|
           Array(options[key]).each { targets << it.to_s if it.is_a?(Symbol) }
         end
+        validators = fact[:name] == "validates" ? options.keys.map { "#{it.to_s.camelize}Validator" } : []
+        validators.select { @program.class?(it) }.each { @edges << [owner, it, :references, fact, { via: "validates" }] }
         targets.uniq.each do |target|
           @edges << [owner, [:method, target], :callback, fact, { macro: fact[:name] }]
         end

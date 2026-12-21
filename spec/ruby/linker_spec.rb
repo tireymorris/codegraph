@@ -203,6 +203,19 @@ RSpec.describe Codegraph::Ruby::Linker do
         "app/models/rule.rb" => "class Rule\n  PREFIX = 'Rules::'.freeze\n  def klass = \"\#{PREFIX}\#{name}\".constantize\nend\n",
         "app/models/rules/late.rb" => "module Rules\n  class Late\n    class Error < StandardError\n    end\n  end\nend\n",
         "app/models/orphan.rb" => "class Orphan\nend\n",
+        "app/models/registry.rb" => <<~RUBY,
+          class Registry
+            include ActiveModel::Validations
+            validates :kind, known_kind: true
+            JUDGES = { "a" => { service: "Judges::Strict" } }.freeze
+            def lookup(kind) = Lookups.const_get("\#{kind}Provider")
+            def command(name) = Commands.const_get(name.capitalize)
+          end
+        RUBY
+        "app/validators/known_kind_validator.rb" => "class KnownKindValidator < ActiveModel::EachValidator\nend\n",
+        "app/models/judges/strict.rb" => "module Judges\n  class Strict\n  end\nend\n",
+        "app/models/lookups/open_provider.rb" => "module Lookups\n  class OpenProvider\n  end\n  class Stale\n  end\nend\n",
+        "app/models/commands/list.rb" => "module Commands\n  class List\n  end\nend\n",
         "app/controllers/orders_controller.rb" => <<~RUBY,
           class OrdersController < ApplicationController
             layout "plain"
@@ -242,6 +255,13 @@ RSpec.describe Codegraph::Ruby::Linker do
       expect(unused).not_to match(/rb:(Circle|Rules::Late) /)
     end
 
+    it "keeps classes reached by a registry string, const_get or a validates key" do
+      unused = query.unused(kind: "class")
+
+      expect(unused).to include("rb:Lookups::Stale")
+      expect(unused).not_to match(/rb:(Judges::Strict|Lookups::OpenProvider|Commands::List|KnownKindValidator) /)
+    end
+
     it "resolves controller partials, and falls back to application/ for shared ones" do
       expect(edge?("rb:OrdersController#show", "view:app/views/orders/_row.html.erb", :renders)).to be(true)
       expect(edge?("view:app/views/orders/_row.html.erb", "view:app/views/application/_badge.html.erb", :renders)).to be(true)
@@ -264,6 +284,127 @@ RSpec.describe Codegraph::Ruby::Linker do
     it "mounts sprockets tags and packs named by a string literal" do
       expect(edge?("view:app/views/layouts/plain.html.erb", "js:app/assets/javascripts/application.js", :mounts)).to be(true)
       expect(edge?("rb:OrdersController#show", "js:app/javascript/packs/orders/index_vue.js", :mounts)).to be(true)
+    end
+  end
+
+  describe "dispatch through super" do
+    let(:sources) do
+      {
+        "app/services/base_service.rb" => "class BaseService\n  def self.call(...) = new.call\n  def call = work\n  def work = raise\nend\n",
+        "app/services/retries.rb" => <<~RUBY,
+          module Retries
+            extend ActiveSupport::Concern
+            class_methods do
+              def call(...)
+                attempt { super(...) }
+              end
+            end
+
+            def call
+              super
+            end
+          end
+        RUBY
+        "app/services/submit.rb" => "class Submit < BaseService\n  include Retries\n  def work = 1\nend\n",
+        "app/services/logged.rb" => "class Logged < BaseService\n  def self.call(...) = super\n  def work = 2\nend\n",
+        "app/services/entry.rb" => "class Entry\n  def submit = Submit.call(1)\n  def log = Logged.call(1)\nend\n"
+      }
+    end
+
+    it "reaches the subclass's method when a concern overrides the entry point" do
+      expect(edge?("rb:Entry#submit", "rb:Submit#work", :dispatches)).to be(true)
+      expect(edge?("rb:Entry#submit", "rb:Retries#call", :dispatches)).to be(true)
+    end
+
+    it "reaches the subclass's method when the class itself overrides the entry point" do
+      expect(edge?("rb:Entry#log", "rb:Logged#work", :dispatches)).to be(true)
+      expect(edge?("rb:Entry#log", "rb:Submit#work", :dispatches)).to be(false)
+    end
+  end
+
+  describe "calls that need more than one type or a runtime class" do
+    let(:sources) do
+      {
+        "app/models/quote_a.rb" => "class QuoteA\n  def price = 1\nend\n",
+        "app/models/quote_b.rb" => "class QuoteB\n  def price = 2\nend\n",
+        "app/models/quote_c.rb" => "class QuoteC\n  def price = 3\nend\n",
+        "app/models/trip.rb" => <<~RUBY,
+          class Trip
+            attr_accessor :due_at
+            delegate :price, to: :fallback, prefix: true
+
+            def quote = quote_a || quote_b
+            def quote_a = QuoteA.new
+            def quote_b = QuoteB.new
+            def fallback = QuoteC.new
+            def total = quote.price
+            def picked = (due_at ? QuoteA.new : QuoteC.new).price
+            def schedule
+              self.due_at ||= 1
+            end
+          end
+        RUBY
+        "app/models/current.rb" => "class Current < ActiveSupport::CurrentAttributes\n  def pdf? = true\nend\n",
+        "app/models/exporter.rb" => <<~RUBY,
+          class Exporter
+            def initialize(trip) = @trip = trip
+            def self.run(trip) = new(trip).name
+            def name = self.class::BASENAME
+            def pdf = Current.pdf?
+          end
+        RUBY
+        "app/models/csv_exporter.rb" => "class CsvExporter < Exporter\n  CsvExporter::BASENAME = 'csv'\n  def initialize(trip) = super\nend\n",
+        "app/models/runner.rb" => <<~RUBY,
+          class Runner
+            attr_reader :thing
+            delegate :shelf_mark, to: :thing
+            def go = CsvExporter.run(1)
+            def fail_loudly
+              raise Rejected, "no"
+            end
+          end
+        RUBY
+        "app/models/rejected.rb" => "class Rejected < StandardError\n  def initialize(message) = super\nend\n",
+        "app/models/book.rb" => "class Book\n  def shelf_mark = 1\nend\n"
+      }
+    end
+
+    def sources_of(id) = graph.in_edges(id).reject { it[:type] == :contains }.map { [it[:from], it[:type]] }
+
+    it "binds a call to every type its receiver can have" do
+      expect(sources_of("rb:QuoteA#price")).to include(["rb:Trip#total", :calls], ["rb:Trip#picked", :calls])
+      expect(sources_of("rb:QuoteB#price")).to include(["rb:Trip#total", :calls])
+      expect(sources_of("rb:QuoteC#price")).to include(["rb:Trip#picked", :calls])
+    end
+
+    it "treats `self.x ||= y` as a read and a write" do
+      expect(sources_of("rb:Trip#due_at=")).to include(["rb:Trip#schedule", :calls])
+      expect(sources_of("rb:Trip#due_at")).to include(["rb:Trip#schedule", :calls])
+    end
+
+    it "links a delegate to the method it goes through" do
+      expect(sources_of("rb:Trip#fallback")).to include(["rb:Trip#fallback_price", :calls])
+    end
+
+    it "links constructors, including through an inherited factory method" do
+      expect(sources_of("rb:Exporter#initialize")).to include(["rb:Exporter.run", :calls])
+      expect(sources_of("rb:CsvExporter#initialize")).to include(["rb:Runner#go", :dispatches])
+    end
+
+    it "links a raised error's constructor" do
+      expect(sources_of("rb:Rejected#initialize")).to include(["rb:Runner#fail_loudly", :calls])
+    end
+
+    it "keeps a delegate to an unknown type as a name-only site" do
+      expect(graph.unresolved["shelf_mark"].map(&:first)).to include("rb:Runner#shelf_mark")
+    end
+
+    it "links constants read through self.class to subclass definitions" do
+      expect(sources_of("rb:CsvExporter::BASENAME")).to include(["rb:Exporter#name", :references])
+    end
+
+    it "calls CurrentAttributes instance methods through the class" do
+      expect(sources_of("rb:Current#pdf?")).to include(["rb:Exporter#pdf", :calls])
     end
   end
 end

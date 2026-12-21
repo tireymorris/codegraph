@@ -50,6 +50,34 @@ module Codegraph
         end
       end
 
+      # Every type an expression can have; `resolve` answers with the first.
+      def alternatives(expr, ctx, depth = 0)
+        return [] if expr.nil? || depth > MAX_DEPTH
+
+        found =
+          case expr
+          in [:either, left, right]
+            alternatives(left, ctx, depth + 1) + alternatives(right, ctx, depth + 1)
+          in [:call, receiver, name] unless receiver == [:self] && ctx.lets&.call(name)
+            alternatives(receiver, ctx, depth + 1).flat_map { |type, confidence| returned_alternatives(type, name, confidence, depth) }
+          in [:ivar, name] unless ctx.controller
+            types = ivar_types(ctx, name)
+            types.empty? ? [resolve(expr, ctx)] : types
+          else
+            [resolve(expr, ctx)]
+          end
+        found.select(&:first).uniq(&:first)
+      end
+
+      def returned_alternatives(type, name, confidence, depth)
+        method = @program.lookup(type[1], name, singleton: type[0] == :singleton) if %i[instance singleton].include?(type[0])
+        return [return_type(type, name, confidence)] unless method && !method[:rtype] && method[:file] && branches?(method[:returns])
+
+        alternatives(method[:returns], method_ctx(method, owner: type[1]), depth + 1).map { |found, sure| [found, lower(sure, :inferred, confidence)] }
+      end
+
+      def branches?(expr) = expr.is_a?(Array) && (expr[0] == :either || expr.any? { branches?(it) })
+
       def return_type(type, name, confidence)
         return [nil, nil] unless type
 
@@ -78,7 +106,7 @@ module Codegraph
           return [[:instance, qname], confidence] if name == "new"
           return [[:singleton, qname], confidence] if name == "class"
 
-          from_method(@program.lookup(qname, name, singleton: true), confidence, receiver: qname) || model_query(qname, name, confidence)
+          from_method(@program.lookup_on_class(qname, name), confidence, receiver: qname) || model_query(qname, name, confidence)
         in [:instance, qname]
           return [[:singleton, qname], confidence] if name == "class"
 
@@ -141,7 +169,7 @@ module Codegraph
           in [:array, element] then [element, lower(confidence, :inferred)]
           else [nil, nil]
           end
-        in [:or, left, right]
+        in [:or | :either, left, right]
           result = resolve(left, ctx)
           result.first ? result : resolve(right, ctx)
         in [:named, name]
@@ -204,17 +232,17 @@ module Codegraph
 
       def ivar(ctx, name)
         ctx = Ctx.new(**ctx.to_h, owner: ctx.controller, singleton: false) if ctx.controller
-        key = [ctx.owner, ctx.singleton]
-        exprs = @ivar_types[key]&.[](name)
-        if exprs
-          results = exprs.filter_map do |expr, file, scope|
-            type, confidence = resolve(expr, Ctx.new(file:, scope:, owner: ctx.owner, singleton: ctx.singleton, described: ctx.described))
-            [type, confidence] if type
-          end
-          types = results.map(&:first).uniq
-          return [types.first, lower(*results.map(&:last), :inferred)] if types.size == 1
-        end
+        results = ivar_types(ctx, name)
+        return [results.first.first, lower(*results.map(&:last), :inferred)] if results.map(&:first).uniq.one?
+
         named(name.delete_prefix("@"), ctx)
+      end
+
+      def ivar_types(ctx, name)
+        (@ivar_types.dig([ctx.owner, ctx.singleton], name) || []).filter_map do |expr, file, scope|
+          type, confidence = resolve(expr, Ctx.new(file:, scope:, owner: ctx.owner, singleton: ctx.singleton, described: ctx.described))
+          [type, confidence] if type
+        end
       end
 
       def named_return(type, name)

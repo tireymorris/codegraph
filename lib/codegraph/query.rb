@@ -24,6 +24,7 @@ module Codegraph
     # Methods Rails and Devise call by name on app classes.
     FRAMEWORK_METHODS = %w[
       table_name_prefix to_param to_partial_path to_key cache_key user_for_paper_trail default_url_options
+      search_data should_index? flipper_id
       after_sign_in_path_for after_sign_out_path_for after_sign_up_path_for after_inactive_sign_up_path_for
     ].freeze
     # Classes the framework finds by naming convention or directory scan, never by constant reference.
@@ -34,7 +35,9 @@ module Codegraph
     # Overrides of templates that gems render.
     GEM_VIEW_DIRS = %w[devise/ doorkeeper/ kaminari/ exception_notifier/ fields/ admin/application/].freeze
     FRAMEWORK_MEMBERS = {
-      "Administrate::BaseDashboard" => %w[ATTRIBUTE_TYPES COLLECTION_ATTRIBUTES SHOW_PAGE_ATTRIBUTES FORM_ATTRIBUTES COLLECTION_FILTERS display_resource]
+      "Administrate::BaseDashboard" => %w[ATTRIBUTE_TYPES COLLECTION_ATTRIBUTES SHOW_PAGE_ATTRIBUTES FORM_ATTRIBUTES COLLECTION_FILTERS display_resource],
+      "ActiveModel::EachValidator" => %w[validate_each check_validity!],
+      "ActiveModel::Validator" => %w[validate]
     }.freeze
 
     class NotFound < StandardError; end
@@ -43,7 +46,7 @@ module Codegraph
       @graph = graph
     end
 
-    def search(query:, kind: nil, limit: 30)
+    def search(query:, kind: nil, limit: nil)
       needle = query.to_s.downcase
       kinds = Array(kind).map(&:to_sym)
       hits = @graph.nodes.values.filter_map do |node|
@@ -52,14 +55,14 @@ module Codegraph
         score = match_score(node, needle)
         [node, score] if score
       end
-      lines = hits.sort_by { |node, score| [-score, node[:id].size] }.first(limit).map { |node, _| node_line(node) }
+      lines = limited(hits.sort_by { |node, score| [-score, node[:id].size] }.map { |node, _| node_line(node) }, limit)
       lines.empty? ? "No match for #{query.inspect}." : lines.join("\n")
     end
 
     def describe(target:)
       node = resolve(target)
       out = [node_line(node)]
-      node[:locations].first(8).each { out << "  at #{it[:file]}:#{it[:line]}#{"-#{it[:end_line]}" if it[:end_line]}" }
+      node[:locations].each { out << "  at #{it[:file]}:#{it[:line]}#{"-#{it[:end_line]}" if it[:end_line]}" }
       props = node[:props].reject { |_, value| value.nil? || value == [] || value == {} }
       out << "  props: #{props.map { |key, value| "#{key}=#{value.inspect}" }.join(' ')}" unless props.empty?
       if %i[class module].include?(node[:kind])
@@ -73,7 +76,7 @@ module Codegraph
       out.join("\n")
     end
 
-    def references(target:, types: nil, include_name_only: false, limit: 200)
+    def references(target:, types: nil, include_name_only: false, limit: nil)
       node = resolve(target)
       types &&= Array(types).map(&:to_sym)
       edges = incoming_usages(node).select { types.nil? || types.include?(it[:type]) }
@@ -83,20 +86,20 @@ module Codegraph
         edges = edges.select { it[:props][:receiver].nil? || receivers.include?(it[:props][:receiver]) }
         header = "#{edges.size} reference(s) to #{node[:id]} with receiver #{subclass} or a subclass"
       end
-      lines = edges.first(limit).map { edge_line(it, :from) }
+      lines = limited(edges.map { edge_line(it, :from) }, limit)
       if include_name_only
         sites = name_only_sites(node)
-        lines += sites.first(limit).map { |from, file, line, receiver, _| "name-only  #{from}  #{file}:#{line}#{" (receiver #{receiver})" if receiver}" }
+        lines += limited(sites.map { |from, file, line, receiver, _| "name-only  #{from}  #{file}:#{line}#{" (receiver #{receiver})" if receiver}" }, limit)
         header += " + #{sites.size} name-only candidate site(s)"
       end
       ([header] + lines).join("\n")
     end
 
-    def outgoing(target:, types: nil, limit: 200)
+    def outgoing(target:, types: nil, limit: nil)
       node = resolve(target)
       types &&= Array(types).map(&:to_sym)
       edges = @graph.out_edges(node[:id]).select { types.nil? || types.include?(it[:type]) }
-      (["#{edges.size} outgoing edge(s) from #{node[:id]}"] + edges.first(limit).map { edge_line(it, :to) }).join("\n")
+      (["#{edges.size} outgoing edge(s) from #{node[:id]}"] + limited(edges.map { edge_line(it, :to) }, limit)).join("\n")
     end
 
     def hierarchy(target:, direction: "both")
@@ -109,7 +112,7 @@ module Codegraph
       if %w[both down].include?(direction)
         tree = descendants(node[:id])
         out << "descendants (#{tree.size}):"
-        tree.first(300).each { out << "  #{it}" }
+        tree.each { out << "  #{it}" }
       end
       out.join("\n")
     end
@@ -132,7 +135,7 @@ module Codegraph
       out.empty? ? "#{node[:id]} has no members." : out.join("\n")
     end
 
-    def traverse(start:, types: nil, direction: "out", depth: 3, limit: 300)
+    def traverse(start:, types: nil, direction: "out", depth: 3, limit: nil)
       node = resolve(start)
       types &&= Array(types).map(&:to_sym)
       seen = { node[:id] => true }
@@ -144,12 +147,12 @@ module Codegraph
         frontier.each do |id|
           step_edges(id, direction, types, start: level.zero?).each do |edge|
             other = direction == "in" ? edge[:from] : edge[:to]
-            next if seen[other] || count >= limit
+            next if seen[other]
 
             seen[other] = true
             count += 1
             next_frontier << other
-            children[id] << [edge, other]
+            children[id] << [edge, other] if limit.nil? || count <= limit
           end
         end
         frontier = next_frontier
@@ -158,7 +161,7 @@ module Codegraph
 
       lines = [node[:id]]
       render_tree(children, node[:id], 1, lines)
-      lines << "… truncated at #{limit}" if count >= limit
+      lines << "… #{count - limit} more (limit #{limit})" if limit && count > limit
       lines.join("\n")
     end
 
@@ -185,7 +188,7 @@ module Codegraph
       "No path from #{source[:id]} to #{target[:id]} within #{max_depth} hops."
     end
 
-    def impact(target:, depth: 4, limit: 400)
+    def impact(target:, depth: 4, limit: nil)
       node = resolve(target)
       seen = { node[:id] => 0 }
       frontier = impact_seeds(node)
@@ -205,20 +208,19 @@ module Codegraph
       affected = seen.keys - [node[:id]]
       grouped = affected.map { @graph.node(it) }.compact.group_by { it[:kind] }
       out = ["Impact of #{node[:id]}: #{affected.size} dependent node(s) within #{depth} hops"]
-      %i[spec route view vue_component js_module class module method js_function].each do |kind|
-        list = grouped.delete(kind)
+      (%i[spec route view vue_component js_module class module method js_function] | grouped.keys).each do |kind|
+        list = grouped[kind]
         next unless list
 
         out << "#{kind} (#{list.size}):"
-        list.sort_by { seen[it[:id]] }.first(limit / 4).each { out << "  [#{seen[it[:id]]}] #{it[:id]}#{location(it)}" }
+        out.concat(limited(list.sort_by { seen[it[:id]] }.map { "  [#{seen[it[:id]]}] #{it[:id]}#{location(it)}" }, limit))
       end
-      grouped.each { |kind, list| out << "#{kind}: #{list.size}" }
       sites = name_only_sites(node)
       out << "note: #{sites.size} name-only call site(s) with unknown receiver may also reach it (see references include_name_only)" if sites.any?
       out.join("\n")
     end
 
-    def unused(kind: "method", path_prefix: nil, limit: 200)
+    def unused(kind: "method", path_prefix: nil, limit: nil)
       kinds = Array(kind).map(&:to_sym)
       return dangling_routes(path_prefix, limit) if kinds == [:route]
 
@@ -228,14 +230,24 @@ module Codegraph
       candidates = @graph.nodes.values.select do |node|
         kinds.include?(node[:kind]) && !node[:props][:generated_by] && in_prefix?(node, path_prefix) && !entry_point?(node)
       end
-      dead = candidates.select { |node| incoming_usages(node).empty? }
+      usages = candidates.index_with { |node| incoming_usages(node).reject { inside?(node, it[:from]) } }
+      dead = candidates.select { usages[it].empty? }
+      tested = candidates.select { |node| usages[node].any? && usages[node].all? { test_file?(it[:file]) } && node[:locations].none? { test_file?(it[:file]) } && !dynamically_sent?(node) }
       dynamic, dead = dead.partition { dynamically_sent?(it) }
       definite, name_matched = dead.partition { name_only_sites(it).empty? }
-      out = ["#{definite.size} with no references at all; #{name_matched.size} more referenced only by name-matching calls on unknown receivers#{"; #{dynamic.size} more on classes that receive send/public_send with a computed name" if dynamic.any?}"]
-      definite.sort_by { it[:id] }.first(limit).each { out << "  #{it[:id]}#{location(it)}" }
+      out = ["#{definite.size} with no references at all; #{name_matched.size} more referenced only by name-matching calls on unknown receivers#{"; #{dynamic.size} more on classes that receive send/public_send with a computed name" if dynamic.any?}#{"; #{tested.size} more used only by specs" if tested.any?}"]
+      out.concat(limited(definite.sort_by { it[:id] }.map { "  #{it[:id]}#{location(it)}" }, limit))
       unless name_matched.empty?
         out << "name-only:"
-        name_matched.sort_by { it[:id] }.first(limit / 2).each { out << "  #{it[:id]} (#{name_only_sites(it).size} name-only sites)#{location(it)}" }
+        out.concat(limited(name_matched.sort_by { it[:id] }.map { "  #{it[:id]} (#{name_only_sites(it).size} name-only sites)#{location(it)}" }, limit))
+      end
+      if tested.any?
+        out << "spec-only:"
+        out.concat(limited(tested.sort_by { it[:id] }.map { "  #{it[:id]}#{location(it)}" }, limit))
+      end
+      if dynamic.any?
+        out << "dynamic send:"
+        out.concat(limited(dynamic.sort_by { it[:id] }.map { "  #{it[:id]}#{location(it)}" }, limit))
       end
       out.join("\n")
     end
@@ -276,10 +288,16 @@ module Codegraph
       preferred = matches.reject { it[:kind] == :external }
       return preferred.first if preferred.size == 1
 
-      raise NotFound, "Ambiguous #{target.inspect} (#{matches.size} matches); use an id:\n#{matches.first(20).map { node_line(it) }.join("\n")}"
+      raise NotFound, "Ambiguous #{target.inspect} (#{matches.size} matches); use an id:\n#{matches.map { node_line(it) }.join("\n")}"
     end
 
     private
+    def limited(lines, limit)
+      return lines if limit.nil? || lines.size <= limit
+
+      lines.first(limit) << "… #{lines.size - limit} more (limit #{limit})"
+    end
+
     # `rb:Sub#perform` where Sub only inherits #perform resolves to the nearest ancestor's definition.
     def inherited_method(target)
       owner, separator, name = target.delete_prefix("rb:").rpartition(/[#.]/)
@@ -344,6 +362,11 @@ module Codegraph
       end
       edges
     end
+
+    # A class referring to itself doesn't keep it alive.
+    def inside?(node, id) = %i[class module].include?(node[:kind]) && id.start_with?("#{node[:id]}#", "#{node[:id]}.", "#{node[:id]}::")
+
+    def test_file?(file) = file.to_s.match?(%r{\A(?:spec|test)/|\.(?:spec|test)\.\w+\z})
 
     # `RULES[country]` references RULES, not the entry it picks.
     def container_usages(node)
@@ -486,7 +509,7 @@ module Codegraph
         !templates.include?("#{controller.delete_suffix('Controller').underscore}/#{action}")
       end
       out = ["#{dangling.size} route(s) to actions with no method and no template"]
-      dangling.first(limit).each { out << "  #{it[:from]} → #{it[:to]}  (#{it[:file]}:#{it[:line]})" }
+      out.concat(limited(dangling.map { "  #{it[:from]} → #{it[:to]}  (#{it[:file]}:#{it[:line]})" }, limit))
       out.join("\n")
     end
 

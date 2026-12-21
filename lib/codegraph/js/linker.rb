@@ -43,6 +43,7 @@ module Codegraph
         @vuex = VuexLinker.new(self, @facts)
         @facts.each_value { link_file(it) }
         @vuex.link
+        link_view_scripts
       end
 
       attr_reader :graph
@@ -263,7 +264,9 @@ module Codegraph
         line = ref[:line]
         if target[:this_member]
           resolved = resolve_this_member(file, target[:options], target[:this_member])
+          overridden = emit_mixin_uses(from, file, target[:options], target[:this_member], ref[:kind], line)
           return add_ref_edge(from, resolved, ref[:kind], file, line) if resolved
+          return if overridden.any?
           return unresolved_call(from, target[:this_member], file, line, receiver: "this") if ref[:kind] == "call"
 
           return
@@ -277,6 +280,49 @@ module Codegraph
 
         resolved = resolve_target(file, target)
         add_ref_edge(from, resolved, ref[:kind], file, line) if resolved && resolved != from
+        owner = target[:decl] && (@facts[file][:options] || []).find { |options| options[:members].value?(target[:decl]) }
+        emit_mixin_uses(from, file, owner[:key], owner[:members].key(target[:decl]).to_s, ref[:kind], line) if owner
+      end
+
+      # `this.x` in a mixin reaches the x of each component that includes it.
+      def emit_mixin_uses(from, file, options_key, name, kind, line)
+        mixin_users([file, options_key.to_s]).filter_map do |user_file, user_key|
+          options = @facts[user_file][:options].find { it[:key].to_s == user_key }
+          member = options && options[:members][name.to_sym]
+          next unless member
+
+          type = kind == "call" ? "calls" : "references"
+          @graph.add_edge(from, decl_id(user_file, member), type, file:, line:, confidence: :inferred, via: "mixin")
+        end
+      end
+
+      def mixin_users(owner, seen = [])
+        @mixin_users ||= @facts.each_value.with_object({}) do |facts, users|
+          file = facts[:file]
+          included = facts[:options].flat_map { |options| options[:mixins].map { [options[:key].to_s, it] } }
+          included += (facts.dig(:component, :mixins) || []).map { ["default", it] }
+          included.uniq.each do |key, mixin|
+            target = owner_of(resolve_target(file, mixin))
+            (users[target.map(&:to_s)] ||= []) << [file, key] if target
+          end
+        end
+        direct = (@mixin_users[owner] || []).uniq - seen
+        direct + direct.flat_map { mixin_users(it, seen + direct) }
+      end
+
+      # Inline scripts and in-DOM Vue templates in ERB call globals by name.
+      def link_view_scripts
+        known = @graph.nodes.each_value.select { it[:kind] == :js_function }.to_set { it[:name].to_s }
+        Dir.glob("app/views/**/*.erb", base: @root).each do |file|
+          source = File.read(File.join(@root, file)).gsub(/<%.*?%>/m) { it.gsub(/[^\n]/, " ") }
+          source.each_line.with_index(1) do |text, line|
+            names = text.scan(/\.(\w+)\(|[@:][\w:.-]+="(\w+)(?:\([^"]*\))?"/).flatten.compact.uniq
+            names.select { known.include?(it) }.each do |name|
+              ensure_node("view:#{file}", "view", file, lang: "erb", file:, line: 1)
+              unresolved_call("view:#{file}", name, file, line, receiver: "view script")
+            end
+          end
+        end
       end
 
       def add_ref_edge(from, to, kind, file, line)

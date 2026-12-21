@@ -115,6 +115,9 @@ module Codegraph
         if method[:delegate_to]
           target = delegate_target(owner, method)
           @graph.add_edge(id, target, :delegates_to, file: method[:file], line: method[:line], via: method[:delegate_to]) if target
+          add_unresolved(method[:delegate_method], id, method[:file], method[:line]) unless target
+          via = @program.lookup(owner, method[:delegate_to].to_s, singleton: false)
+          @graph.add_edge(id, @program.method_id(via[:owner], via[:side], via[:name]), :calls, file: method[:file], line: method[:line], confidence: :exact, via: "delegate") if via
         end
         @graph.add_edge(id, "db:#{method[:column]}", :maps_to_column) if method[:column]
         return if method[:generated_by] || (side == :singleton && method[:name] == "new")
@@ -255,6 +258,10 @@ module Codegraph
 
           pattern = "#{prefix}#{pattern}"
         end
+        if string[:namespace]
+          qname, = @program.resolve_const(string[:namespace][:path], file, string[:namespace][:scope])
+          pattern = "#{qname}#{pattern}"
+        end
         namespace = pattern.delete_prefix("::")[/\A((?:[A-Z]\w*::)+)[\w*:]+\z/, 1]&.delete_suffix("::")
         node = namespace && @graph.node("rb:#{namespace}")
         node[:props][:class_patterns] = [*node[:props][:class_patterns], pattern.delete_prefix("::")].uniq if node
@@ -270,6 +277,7 @@ module Codegraph
 
         type, confidence = @types.resolve(call[:receiver], ctx)
         return mark_dynamic_send(type, call) if name == Extractor::DYNAMIC_SEND
+        return emit_runtime_const(from, type, name, call, file) if name.start_with?("::")
 
         mark_enumerated(type) if %w[descendants subclasses].include?(name) && !in_spec?(file, call[:scope])
 
@@ -279,6 +287,7 @@ module Codegraph
         method = bind(type, name)
         method ||= ctx.controller && call[:receiver] == [:self] && @program.lookup(ctx.controller, name, singleton: false)
         type = nil if type == [:instance, "Object"] && ctx.lets
+        others = emit_alternatives(from, type, method, call, ctx, file)
         if method
           to = @program.method_id(method[:owner], method[:side], method[:name])
           @graph.add_edge(from, to, :calls, file:, line: call[:line], confidence:, via: call[:via], receiver: type&.dig(1))
@@ -287,6 +296,10 @@ module Codegraph
           @graph.add_edge(from, @program.method_id(perform[:owner], perform[:side], perform[:name]), :dispatches, file:, line: call[:line], confidence:, via: name, receiver: type[1])
         elsif type && name == "new"
           @graph.add_edge(from, ensure_const_node(type[1]), :instantiates, file:, line: call[:line], confidence:)
+          constructor = @program.lookup(type[1], "initialize", singleton: false)
+          @graph.add_edge(from, @program.method_id(constructor[:owner], :instance, "initialize"), :calls, file:, line: call[:line], confidence:, via: "new", receiver: type[1]) if constructor
+        elsif others.any?
+          nil
         elsif (route = route_helper(name, call))
           @graph.add_edge(from, route, :uses_route, file:, line: call[:line])
         elsif type.nil? && (unique = unique_method(name))
@@ -298,6 +311,35 @@ module Codegraph
         else
           add_unresolved(name, from, file, call[:line], type && type[1], confidence)
         end
+      end
+
+      # The receiver's other possible types, as in `(a || b).total`.
+      def emit_alternatives(from, type, method, call, ctx, file)
+        return [] if [[:self], nil].include?(call[:receiver]) || call[:receiver][0] == :const
+
+        @types.alternatives(call[:receiver], ctx).filter_map do |other, confidence|
+          next if other == type
+
+          bound = bind(other, call[:name])
+          next if bound.nil? || bound.equal?(method)
+
+          @graph.add_edge(from, @program.method_id(bound[:owner], bound[:side], bound[:name]), :calls, file:, line: call[:line], confidence:, via: "alternative", receiver: other[1])
+          emit_dispatch(from, other, bound, file, call, confidence)
+          bound
+        end
+      end
+
+      # `self.class::LIMIT` reads whichever subclass defines it; with an unknown receiver, any class might.
+      def emit_runtime_const(from, type, name, call, file)
+        owners = type ? [@program.ancestors(type[1]).find { @program.declared?("#{it}#{name}") }, *subclasses(type[1])].compact : const_owners(name)
+        owners.map { "#{it}#{name}" }.select { @program.declared?(it) }.uniq.each do |qname|
+          @graph.add_edge(from, "rb:#{qname}", :references, file:, line: call[:line], confidence: type ? :inferred : :heuristic, via: "runtime class")
+        end
+      end
+
+      def const_owners(name)
+        @const_owners ||= @program.consts.keys.group_by { "::#{it.rpartition('::').last}" }.transform_values { |qnames| qnames.map { it.rpartition("::").first } }
+        @const_owners[name] || []
       end
 
       def emit_policy(from, call, ctx, file)
@@ -369,28 +411,53 @@ module Codegraph
       # `def self.call = new.call` + `def call = perform` makes `Sub.call` dispatch to `Sub#perform`.
       # A base class calling a method on self that only its subclasses define (template method).
       def subclass_implementations(qname, name)
-        @subclasses ||= @program.decls.keys.each_with_object(Hash.new { |hash, key| hash[key] = [] }) do |klass, index|
-          @program.ancestors(klass).drop(1).each { index[it] << klass }
+        subclasses(qname).filter_map { @program.lookup(it, name, singleton: false) }.uniq
+      end
+
+      def subclasses(qname)
+        @subclasses ||= @program.decls.keys.each_with_object({}) do |klass, index|
+          @program.ancestors(klass).drop(1).each { (index[it] ||= []) << klass }
         end
-        @subclasses[qname].filter_map { @program.lookup(it, name, singleton: false) }.uniq
+        @subclasses[qname] || []
       end
 
       def late_bound_targets(method, receiver, depth = 0, seen = Set.new)
         return (@late_bound ||= {})[[method.object_id, receiver]] ||= late_bound_targets(method, receiver, 1, seen).uniq if depth.zero?
-        return [] if depth > 3 || method[:owner] == receiver || !method[:index] || !seen.add?(method.object_id)
+        return [] if depth > 8 || !method[:index] || !seen.add?(method.object_id)
 
         calls_in(method).flat_map do |call|
+          next super_targets(method, receiver, depth, seen) if call[:receiver] == [:super]
+          # The receiver's own calls are already bound to it.
+          next [] if method[:owner] == receiver
+
           ctx = Types::Ctx.new(file: method[:file], scope: call[:scope], owner: receiver, singleton: method[:side] == :singleton)
           type, = @types.resolve(call[:receiver], ctx)
           next [] unless type && type[1] == receiver && %i[instance singleton].include?(type[0])
 
           singleton = type[0] == :singleton
-          target = @program.lookup(receiver, call[:name], singleton:)
+          name = call[:name]
+          if singleton && name == "new" && !@program.lookup(receiver, name, singleton:)
+            name = "initialize"
+            singleton = false
+          end
+          target = @program.lookup(receiver, name, singleton:)
           next [] unless target
 
-          base = @program.lookup(method[:owner], call[:name], singleton:)
-          target.equal?(base) ? late_bound_targets(target, receiver, depth + 1, seen) : [target]
+          base = @program.lookup(method[:owner], name, singleton:)
+          inherited = late_bound_targets(target, receiver, depth + 1, seen)
+          target.equal?(base) ? inherited : [target, *inherited]
         end
+      end
+
+      # `super` in a concern lands on whatever follows the concern in the receiver's own ancestors.
+      def super_targets(method, receiver, depth, seen)
+        singleton = method[:side] == :singleton
+        after = [method[:owner], method[:side]]
+        target = @program.lookup(receiver, method[:name], singleton:, after:)
+        return [] unless target
+
+        inherited = late_bound_targets(target, receiver, depth + 1, seen)
+        target.equal?(@program.lookup(method[:owner], method[:name], singleton:, after:)) ? inherited : [target, *inherited]
       end
 
       def calls_in(method)
@@ -546,7 +613,7 @@ module Codegraph
       def bind(type, name)
         case type
         in [:instance, qname] then @program.lookup(qname, name, singleton: false) || dirty_column(qname, name)
-        in [:singleton | :relation, qname] then @program.lookup(qname, name, singleton: true)
+        in [:singleton | :relation, qname] then @program.lookup_on_class(qname, name)
         else nil
         end
       end

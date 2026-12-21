@@ -116,4 +116,53 @@ RSpec.describe Codegraph::Query do
     expect(result).to include("js:a.js#STALE.US")
     expect(result).not_to include("js:a.js#USED")
   end
+
+  describe "result limits" do
+    let(:query) do
+      graph = Codegraph::Graph.new
+      graph.add_node("rb:Hub", kind: :class, name: "Hub", lang: :ruby, file: "app/hub.rb", line: 1)
+      450.times do |i|
+        graph.add_node("rb:Spoke#{i}", kind: :class, name: "Spoke#{i}", lang: :ruby, file: "app/spoke#{i}.rb", line: 1)
+        graph.add_edge("rb:Spoke#{i}", "rb:Hub", :references, file: "app/spoke#{i}.rb", line: 2)
+        graph.add_edge("rb:Hub", "rb:Spoke#{i}", :inherits, file: "app/hub.rb", line: 1)
+      end
+      described_class.new(graph)
+    end
+
+    def rows(text) = text.lines.grep(/Spoke\d/).size
+
+    it "returns everything unless a limit is given" do
+      expect(rows(query.search(query: "Spoke"))).to eq 450
+      expect(rows(query.references(target: "rb:Hub"))).to eq 450
+      expect(rows(query.outgoing(target: "rb:Hub"))).to eq 450
+      expect(rows(query.traverse(start: "rb:Hub"))).to eq 450
+      expect(rows(query.impact(target: "rb:Hub"))).to eq 450
+    end
+
+    it "says how many rows a limit left out" do
+      expect(query.search(query: "Spoke", limit: 10)).to end_with("… 440 more (limit 10)")
+      expect(query.traverse(start: "rb:Hub", limit: 10)).to end_with("… 440 more (limit 10)")
+    end
+  end
+
+  describe "code nothing in the app reaches" do
+    let(:query) do
+      graph = Codegraph::Graph.new
+      %w[Tested Recursive Live].each { |name| graph.add_node("rb:#{name}", kind: :class, name:, lang: :ruby, file: "app/#{name.downcase}.rb", line: 1) }
+      graph.add_edge("spec:spec/tested_spec.rb", "rb:Tested", :tests, file: "spec/tested_spec.rb", line: 1)
+      graph.add_edge("rb:Recursive#again", "rb:Recursive", :instantiates, file: "app/recursive.rb", line: 2)
+      graph.add_edge("spec:spec/live_spec.rb", "rb:Live", :tests, file: "spec/live_spec.rb", line: 1)
+      graph.add_edge("rb:Other#go", "rb:Live", :references, file: "app/other.rb", line: 1)
+      described_class.new(graph)
+    end
+
+    it "separates spec-only code and ignores a class's references to itself" do
+      definite, spec_only = query.unused(kind: "class").split("spec-only:")
+
+      expect(definite).to include("rb:Recursive")
+      expect(definite).not_to include("rb:Tested")
+      expect(spec_only).to include("rb:Tested")
+      expect("#{definite}#{spec_only}").not_to include("rb:Live")
+    end
+  end
 end
