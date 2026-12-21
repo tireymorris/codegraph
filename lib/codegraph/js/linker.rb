@@ -12,7 +12,7 @@ module Codegraph
 
       LANG = "js"
       SPROCKETS_ROOT = "app/assets/javascripts/"
-      RESOLVE_EXTENSIONS = %w[.js .mjs .ts .vue .json].freeze
+      RESOLVE_EXTENSIONS = %w[.js .mjs .ts .tsx .jsx .vue .json].freeze
       DECL_KINDS = {
         "function" => "js_function", "method" => "js_function", "computed" => "js_function",
         "class" => "js_class", "type" => "js_type"
@@ -593,6 +593,8 @@ module Codegraph
           target && "#{target}#{spec.delete_prefix(match)}"
         elsif spec.start_with?("/")
           spec.delete_prefix("/")
+        elsif @facts.key?(file_for("app/javascript/#{spec}"))
+          "app/javascript/#{spec}"
         end
       end
 

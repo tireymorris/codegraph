@@ -424,6 +424,7 @@ class ScriptExtractor {
     this.source = source;
     this.startLine = startLine;
     this.ts = ts;
+    this.tsx = facts.file.endsWith(".tsx");
     this.isVue = isVue;
     this.setup = setup;
     this.declOf = new Map();
@@ -449,7 +450,7 @@ class ScriptExtractor {
       errorRecovery: true,
       allowReturnOutsideFunction: true,
       allowImportExportEverywhere: true,
-      plugins: this.ts ? ["typescript", "decorators-legacy"] : ["jsx", "decorators-legacy", "classProperties"],
+      plugins: this.ts ? ["typescript", "decorators-legacy", ...(this.tsx ? ["jsx"] : [])] : ["jsx", "decorators-legacy", "classProperties"],
     });
     traverse(ast, {
       Program: (path) => {

@@ -25,6 +25,10 @@ module Codegraph
       beforeUnmount unmounted activated deactivated errorCaptured serverPrefetch
       beforeRouteEnter beforeRouteUpdate beforeRouteLeave
     ].freeze
+    REACT_HOOKS = %w[
+      componentDidMount componentDidUpdate componentWillUnmount shouldComponentUpdate componentDidCatch
+      getSnapshotBeforeUpdate getDerivedStateFromProps getDerivedStateFromError
+    ].freeze
     # Nothing points at these by construction, so "no incoming usage" says nothing about them.
     UNTRACKED_KINDS = %i[file spec].freeze
     # Methods Rails and Devise call by name on app classes.
@@ -35,12 +39,13 @@ module Codegraph
     ].freeze
     # Classes the framework finds by naming convention or directory scan, never by constant reference.
     DISCOVERED_ANCESTORS = %w[
-      ActionMailer::Preview ActionCable::Connection::Base ActionCable::Channel::Base Administrate::BaseDashboard
+      ActionMailbox::Base ActionMailer::Preview ActionCable::Connection::Base ActionCable::Channel::Base Administrate::BaseDashboard
       Rails::Generators::Base Rails::Generators::NamedBase
     ].freeze
     # Overrides of templates that gems render.
     GEM_VIEW_DIRS = %w[devise/ doorkeeper/ kaminari/ exception_notifier/ fields/ admin/application/].freeze
     FRAMEWORK_MEMBERS = {
+      "ActionCable::Connection::Base" => %w[connect disconnect],
       "Administrate::BaseDashboard" => %w[ATTRIBUTE_TYPES COLLECTION_ATTRIBUTES SHOW_PAGE_ATTRIBUTES FORM_ATTRIBUTES COLLECTION_FILTERS display_resource],
       "ActiveModel::EachValidator" => %w[validate_each check_validity!],
       "ActiveModel::Validator" => %w[validate]
@@ -460,10 +465,10 @@ module Codegraph
       return true if node[:kind] == :js_variable && vuex_section?(node)
       return true if node[:lang] != :ruby && node[:id].include?(".props.")
       return true if node[:lang] != :ruby && %w[constructor toJSON toString].include?(name)
-      return true if node[:lang] != :ruby && (VUE_HOOKS.include?(name) || name.start_with?("watch:") || props[:section] == "watch")
+      return true if node[:lang] != :ruby && (VUE_HOOKS.include?(name) || REACT_HOOKS.include?(name) || name.start_with?("watch:") || props[:section] == "watch")
       return true if node[:kind] == :view && node[:name].to_s.start_with?(*GEM_VIEW_DIRS)
       return i18n_entry_point?(node) if node[:kind] == :i18n_key
-      return true if node[:kind] != :factory && node[:locations].all? { it[:file].to_s.start_with?("spec/", "db/", "config/") }
+      return true if node[:kind] != :factory && node[:locations].all? { it[:file].to_s.start_with?("spec/", "test/", "db/", "config/", "bin/", "(") }
 
       @graph.out_edges(node[:id], type: :overrides).any?
     end

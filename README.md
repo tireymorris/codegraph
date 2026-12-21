@@ -1,6 +1,6 @@
 # codegraph
 
-Semantic graph of a Rails + Vue 2 codebase (Ruby/Rails + JS/Vue), served read-only over MCP. App conventions are inferred from the code rather than configured: service-style base classes (`def self.call = new.call` → the hook a subclass overrides), HTTP client modules (any module exporting two or more HTTP verbs, or a known HTTP package), js-routes imports, and translation wrappers (functions that forward their first argument to `t`).
+Semantic graph of a Rails codebase (Ruby/Rails + JS/TS, with Vue 2 and JSX), served read-only over MCP. Not read: Haml and Slim templates, `db/structure.sql`, engines outside `app` and `lib`. App conventions are inferred from the code rather than configured: service-style base classes (`def self.call = new.call` → the hook a subclass overrides), HTTP client modules (any module exporting two or more HTTP verbs, or a known HTTP package), js-routes imports, and translation wrappers (functions that forward their first argument to `t`).
 
 ## Setup
 

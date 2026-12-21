@@ -65,8 +65,8 @@ module Codegraph
       end
 
       def sprockets_for(name)
-        path = "app/assets/javascripts/#{name.delete_suffix('.js')}.js"
-        path if File.file?(File.join(@root, path))
+        name = name.delete_prefix("/").delete_suffix(".js")
+        ["app/assets/javascripts/#{name}.js", "app/javascript/#{name}.js"].find { File.file?(File.join(@root, it)) }
       end
 
       # A string that names a pack, e.g. one held in a variable and passed to vite_javascript_tag later.
@@ -81,7 +81,7 @@ module Codegraph
       end
 
       def pack_for(name)
-        candidates = ["app/javascript/#{name}", "app/javascript/packs/#{name}"]
+        candidates = ["app/javascript/#{name}", "app/javascript/packs/#{name}", "app/javascript/entrypoints/#{name}"]
         candidates.each do |base|
           return base if File.file?(File.join(@root, base))
 

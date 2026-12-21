@@ -345,9 +345,9 @@ module Codegraph
 
       def emit_policy(from, call, ctx, file)
         record, = @types.resolve(call[:policy][:record], ctx)
-        return unless record && %i[instance singleton relation].include?(record[0])
-
-        policy = @program.ancestors(record[1]).map { "#{it}Policy" }.find { @program.decls.key?(it) }
+        names = [call[:policy][:headless].camelize] if call[:policy][:headless]
+        names ||= @program.ancestors(record[1]) if record && %i[instance singleton relation].include?(record[0])
+        policy = names&.map { "#{it}Policy" }&.find { @program.decls.key?(it) }
         return unless policy
 
         target =

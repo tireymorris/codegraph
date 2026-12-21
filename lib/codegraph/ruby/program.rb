@@ -35,7 +35,7 @@ module Codegraph
 
       def class?(qname) = @decls[qname]&.kind == :class
 
-      def declared?(qname) = (@lookup_decls || @decls).key?(qname) || @consts.key?(qname)
+      def declared?(qname) = (@lookup_decls || @decls).key?(qname) || @consts.key?(qname) || autoload_namespaces.include?(qname)
 
       def concern?(qname) = @decls[qname]&.mixins&.any? { it[:kind] == :extend && it[:qname] == "ActiveSupport::Concern" }
 
@@ -140,6 +140,14 @@ module Codegraph
       end
 
       private
+      # Zeitwerk makes a module for every directory below an autoload root, declared in a file or not.
+      def autoload_namespaces
+        @autoload_namespaces ||= @facts.keys.filter_map { it[%r{\Aapp/[^/]+/(?:concerns/)?(.+)/[^/]+\.rb\z}, 1] }.uniq.flat_map do |directory|
+          segments = directory.split("/").map(&:camelize)
+          segments.each_index.map { segments.first(it + 1).join("::") }
+        end.to_set
+      end
+
       # Ruby skips a module the superclass already has, and inserts the rest right after the class.
       def mix_in(mixins, inherited)
         mixins.each_with_object([]) do |mixin, chain|

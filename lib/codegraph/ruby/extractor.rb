@@ -112,9 +112,12 @@ module Codegraph
       end
 
       def visit_class(node, ctx)
-        visit_const_ref(node.superclass, ctx) if node.superclass
+        visit(node.superclass, ctx)
         superclass = type_of(node.superclass, ctx) if node.superclass
-        scope = add_scope(:class, const_path(node.constant_path), ctx, node, superclass:)
+        struct = class_constructor(node.superclass)
+        superclass = [:const, { path: struct == :data ? "Data" : "Struct", scope: ROOT }] if struct && struct != :class_new
+        members = struct_members(node.superclass, ctx) if struct
+        scope = add_scope(:class, const_path(node.constant_path), ctx, node, superclass:, struct_members: members)
         visit(node.body, ctx.with(scope:, method_index: nil, singleton: true, env: {}))
       end
 
@@ -420,7 +423,7 @@ module Codegraph
         return unless node.receiver.nil? && %i[authorize policy policy_scope].include?(node.name) && args.first
 
         query = args[1].is_a?(Prism::SymbolNode) ? args[1].unescaped : nil
-        { record: type_of(args.first, ctx), query:, action: ctx.method_index && @facts[:methods][ctx.method_index][:name] }
+        { record: type_of(args.first, ctx), headless: (args.first.unescaped if args.first.is_a?(Prism::SymbolNode)), query:, action: ctx.method_index && @facts[:methods][ctx.method_index][:name] }
       end
 
       def column_args(node, args, _ctx)
@@ -594,7 +597,7 @@ module Codegraph
             :render
           elsif %i[redirect_to].include?(node.name)
             nil
-          elsif node.name.to_s.start_with?("vite_") && node.receiver.nil?
+          elsif node.name.to_s.start_with?("vite_", "javascript_importmap_tags") && node.receiver.nil?
             :vite
           elsif node.name == :javascript_include_tag && node.receiver.nil?
             :sprockets
