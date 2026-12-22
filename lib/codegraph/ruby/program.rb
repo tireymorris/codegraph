@@ -253,7 +253,7 @@ module Codegraph
             decl = @decls[owner]
             next unless decl
 
-            qname, = resolve_const(mixin[:const][:path], file, mixin[:const][:scope])
+            qname, = mixin[:const] ? resolve_const(mixin[:const][:path], file, mixin[:const][:scope]) : owner
             decl.mixins << mixin.merge(qname:, file:)
           end
         end

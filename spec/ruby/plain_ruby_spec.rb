@@ -46,4 +46,70 @@ RSpec.describe "Projects that aren't Rails" do
     expect(graph.edges.reject { graph.node?(it[:to]) && graph.node?(it[:from]) }).to eq []
     expect(graph.out_edges("rb:LogoHelper#logo", type: :mounts).pluck(:to)).to eq ["asset:app/javascript/images/logo.svg"]
   end
+
+  it "treats both copies a `module_function` makes as one method" do
+    graph = build_graph("labels.rb" => <<~RUBY)
+      module Labels
+        module_function
+        def range = nights
+        def nights = 1
+        def lost = 2
+      end
+      class Page
+        def initialize = Labels.range
+      end
+    RUBY
+    query = Codegraph::Query.new(graph)
+    expect(query.unused).to include("1 with no references at all", "rb:Labels.lost")
+    expect(query.references(target: "rb:Labels#range")).to include "rb:Page#initialize"
+  end
+
+  it "follows calls on a module that extends itself" do
+    graph = build_graph("labels.rb" => "module Labels\n  extend self\n  def range = 1\nend\nclass Page\n  def go = Labels.range\nend\n")
+    expect(graph.in_edges("rb:Labels#range", type: :calls).pluck(:from)).to eq ["rb:Page#go"]
+  end
+
+  it "follows calls on a method named to `module_function`" do
+    graph = build_graph("labels.rb" => "module Labels\n  def range = nights\n  def nights = 1\n  module_function :range, :nights\nend\nclass Page\n  def go = Labels.range\nend\n")
+    expect(graph.in_edges("rb:Labels.range", type: :calls).pluck(:from)).to eq ["rb:Page#go"]
+    expect(graph.in_edges("rb:Labels.nights", type: :calls).pluck(:from)).to eq ["rb:Labels.range"]
+  end
+
+  it "keeps a call by name when the class guessed for its receiver has no such method" do
+    graph = build_graph("a.rb" => <<~RUBY)
+      class Renderer
+      end
+      class LiquidRenderer
+        def add_bytes(count) = count
+      end
+      class Page
+        def initialize(renderer) = @renderer = renderer
+        def render = @renderer.add_bytes(2)
+      end
+    RUBY
+    expect(Codegraph::Query.new(graph).references(target: "rb:LiquidRenderer#add_bytes", include_name_only: true)).to include "name-only  rb:Page#render"
+  end
+
+  it "doesn't call the hooks Ruby runs unused" do
+    graph = build_graph("plug.rb" => "class Plug\n  def self.inherited(child) = super\n  def self.lost = 1\nend\n")
+    expect(Codegraph::Query.new(graph).unused).to include("1 with no references at all", "rb:Plug.lost")
+  end
+
+  it "reads an ERB template written in a string" do
+    graph = build_graph("ticket.rb" => <<~RUBY)
+      class Ticket
+        BODY = ERB.new <<~ERB.freeze
+          <% if urgent %>
+          Merchants: <%= merchants %>
+          <% end %>
+        ERB
+        def initialize = BODY.result(binding)
+        def urgent = true
+        def merchants = 1
+        def lost = 2
+      end
+    RUBY
+    expect(graph.in_edges("rb:Ticket#merchants", type: :calls).pluck(:line)).to eq [4]
+    expect(Codegraph::Query.new(graph).unused).to include("1 with no references at all", "rb:Ticket#lost")
+  end
 end

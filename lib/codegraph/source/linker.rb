@@ -36,7 +36,7 @@ module Codegraph
         @graph.add_node(
           entity.id, kind: entity.kind, name: entity.name, lang: language.name, file:, line: raw[:line], end_line: raw[:end],
                      owner: (owner.qname if owner&.type?), visibility: raw[:visibility]&.to_sym, abstract: raw[:abstract], static: raw[:static],
-                     decorators: Array(raw[:decorators]).filter_map { @program.name_of(it) }.presence, override: raw[:override], exported: raw[:exported]
+                     decorators: Array(raw[:decorators]).filter_map { @program.name_of(it) }.presence, override: raw[:override], exported: raw[:exported], extends: raw[:extends]&.then { Array(it).first }
         )
         @graph.add_edge(owner.id, entity.id, :contains) if owner && raw.equal?(entity.raw)
       end
@@ -184,19 +184,45 @@ module Codegraph
 
       # A call whose receiver can't be typed is kept under its name: one definition with that name is usually a coincidence.
       def keep_unresolved(source, callee, call, line)
-        return unless callee&.first == "dot" && callee[2]
+        return unnamed_receiver(source, callee[1], line) if callee&.first == "id" && language.implicit_self?
+        return unless callee&.first == "dot" && (name = callee[2])
 
         receiver = @program.evaluate(callee[1], @file, call[:owner], line)
         return if receiver.nil? && @program.undefined?(callee[1], @file, call[:owner], line)
-        return if receiver&.external? && receiver.kind != :constant && !receiver.ref.nil?
-        return if receiver&.entity&.type? && @program.external_bases(receiver.entity).empty?
+        return if outside?(receiver) && !@program.extension?(name)
 
-        (@graph.unresolved["#{language.prefix}:#{callee[2]}"] ||= []) << [source, @file, line, receiver&.entity&.qname, nil]
+        type = receiver&.entity if receiver&.entity&.type?
+        return if type && @program.member(type, name)
+
+        # A method the project's own classes lack means the type is wrong; an outside parent may well have it.
+        owner = type.qname if type && @program.external_bases(type).any?
+        unresolved(name, source, line, owner)
+      end
+
+      # A library's own value, unless the name it goes by is one the file gives to something else.
+      def outside?(receiver)
+        return false if receiver.nil? || !receiver.external? || receiver.kind == :constant || receiver.ref.nil?
+
+        @program.lookup(receiver.ref.to_s, @file)&.entity.nil?
+      end
+
+      # `login { tapLogin() }`: the block may run on an object whose methods it calls directly.
+      def unnamed_receiver(source, name, line)
+        @method_names ||= @program.callables.select { it.container&.type? }.to_set(&:name)
+        unresolved(name, source, line, nil) if @method_names.include?(name)
+      end
+
+      def unresolved(name, source, line, owner)
+        (@graph.unresolved["#{language.prefix}:#{name}"] ||= []) << [source, @file, line, owner, nil]
       end
 
       def link_reference(ref)
         expr = ref[:expr]
         source = from(ref[:owner])
+        if expr[0] == "path"
+          named = @program[expr[1]]
+          return named && edge(source, named.id, :references, ref[:line], via: "string")
+        end
         value = expr[0] == "type" ? @program.type_named(expr[1], @file, ref[:owner]) : reference_value(expr, ref)
         return unless value
 

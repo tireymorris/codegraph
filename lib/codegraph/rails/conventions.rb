@@ -19,7 +19,10 @@ module Codegraph
         search_data should_index? flipper_id
         after_sign_in_path_for after_sign_out_path_for after_sign_up_path_for after_inactive_sign_up_path_for
       ].freeze
-      RUBY_METHODS = %w[initialize perform call method_missing respond_to_missing? to_s as_json inspect].freeze
+      RUBY_METHODS = %w[
+        initialize perform call method_missing respond_to_missing? to_s as_json inspect
+        inherited included extended prepended method_added singleton_method_added const_missing
+      ].freeze
       # Columns that Rails, an association or an attachment fills in without naming them.
       MANAGED_COLUMN = /\A(id|type|created_at|updated_at|lock_version|\w+_(id|count|file_name|file_size|content_type))\z/
       # Classes the framework finds by naming convention or directory scan, never by constant reference.

@@ -187,6 +187,7 @@ module Codegraph
         link_sprockets(file)
         link_exports(facts)
         facts[:refs].each { link_ref(file, it) }
+        facts[:indexed].each { mark_indexed(file, it) }
         link_component(facts) if facts[:component]
         link_options(facts)
         facts[:fetches].each { link_fetch(file, it) }
@@ -257,6 +258,11 @@ module Codegraph
         return module_id(resolved) if @facts.key?(resolved)
 
         ensure_node("asset:#{resolved}", "asset", File.basename(resolved), file: resolved)
+      end
+
+      def mark_indexed(file, target)
+        node = (id = resolve_target(file, target)) && @graph.node(id)
+        node[:props][:indexed] = true if node
       end
 
       def link_ref(file, ref)

@@ -395,6 +395,7 @@ class FileFacts {
     this.exports = [];
     this.decls = [];
     this.refs = [];
+    this.indexed = [];
     this.component = null;
     this.vuex = { modules: [], registrations: [], usages: [] };
     this.globals = [];
@@ -423,6 +424,10 @@ class FileFacts {
   }
 }
 
+// `RULES[country]` can reach every entry; `RULES["US"]` names one.
+const picksByKey = (parent, node) =>
+  isMemberExpression(parent) && parent.object === node && parent.computed && literalString(parent.property) === null && parent.property.type !== "NumericLiteral";
+
 class ScriptExtractor {
   constructor(facts, { source, startLine, ts, isVue, setup }) {
     this.facts = facts;
@@ -434,7 +439,7 @@ class ScriptExtractor {
     this.setup = setup;
     this.declOf = new Map();
     this.declKeys = new Set();
-    this.vuexModuleKeys = [];
+    this.vuexSections = [];
     this.emitVars = new Set();
     this.propsVar = null;
     this.propDecls = new Map();
@@ -847,6 +852,8 @@ class ScriptExtractor {
       if (VUEX_SECTIONS.includes(name)) {
         const value = prop.type === "ObjectMethod" ? prop : prop.value;
         const obj = this.objectFromValue(value);
+        const sectionKey = this.sectionKey(value, `${key}.${name}`);
+        if (name !== "state") this.vuexSections.push({ key: sectionKey, module: key });
         if (!obj) {
           const target = value && this.valueTarget(value);
           if (target) mod.section_refs.push({ section: name, target });
@@ -859,7 +866,7 @@ class ScriptExtractor {
           }
           const entryName = entry.key && keyName(entry);
           if (!entryName) continue;
-          const entryKey = `${key}.${name}.${entryName}`;
+          const entryKey = `${sectionKey}.${entryName}`;
           const objectAction = name === "actions" && entry.value?.type === "ObjectExpression" ? entry.value : null;
           const handler = objectAction?.properties.find((p) => keyName(p) === "handler");
           const root = objectAction?.properties.some((p) => keyName(p) === "root" && p.value?.value === true);
@@ -870,10 +877,10 @@ class ScriptExtractor {
             ...(root ? { root: true } : {}),
           });
           if (handler) {
-            this.addDecl(entryKey, entryName, "function", handler, `${key}.${name}`, { section: "vuex_actions" });
+            this.addDecl(entryKey, entryName, "function", handler, sectionKey, { section: "vuex_actions" });
             if (handler.value) this.declOf.set(handler.value, entryKey);
           } else if (name !== "state" && (entry.type === "ObjectMethod" || functionValue(entry.value) || wrappedFunction(entry.value))) {
-            this.addDecl(entryKey, entryName, "function", entry, `${key}.${name}`, { section: `vuex_${name}` });
+            this.addDecl(entryKey, entryName, "function", entry, sectionKey, { section: `vuex_${name}` });
             if (entry.value) this.declOf.set(entry.value, entryKey);
           }
         }
@@ -903,8 +910,13 @@ class ScriptExtractor {
         }
       }
     }
-    this.vuexModuleKeys.push(key);
     this.facts.vuex.modules.push(mod);
+  }
+
+  // `const actions = { … }; export default { actions }` already defines each action under the constant.
+  sectionKey(value, fallback) {
+    const init = value?.type === "Identifier" ? this.programScope.getBinding(value.name)?.path.node.init : null;
+    return init?.type === "ObjectExpression" ? value.name : fallback;
   }
 
   objectFromValue(value, depth = 0) {
@@ -1139,11 +1151,8 @@ class ScriptExtractor {
 
   localModuleFor(from) {
     if (!from) return null;
-    return (
-      this.vuexModuleKeys
-        .filter((key) => from.startsWith(`${key}.getters.`) || from.startsWith(`${key}.actions.`) || from.startsWith(`${key}.mutations.`))
-        .sort((a, b) => b.length - a.length)[0] || null
-    );
+    const sections = this.vuexSections.filter(({ key }) => from.startsWith(`${key}.`)).sort((a, b) => b.key.length - a.key.length);
+    return sections[0]?.module || null;
   }
 
   isComponentContext(from) {
@@ -1191,6 +1200,7 @@ class ScriptExtractor {
           const grand = isMember ? path.parentPath.parent : parent;
           const kind = isCallee(grand, callNode) ? (grand.type === "NewExpression" ? "new" : "call") : "ref";
           self.facts.addRef(from, target, kind, line);
+          if (picksByKey(grand, callNode)) self.facts.indexed.push(target);
           return;
         }
         const destructured = binding.path.isVariableDeclarator() && binding.path.node.id.type !== "Identifier";
@@ -1202,6 +1212,8 @@ class ScriptExtractor {
         if (member && self.declKeys.has(member) && member !== from)
           self.facts.addRef(from, { decl: member }, isCallee(path.parentPath.parent, parent) ? "call" : "ref", line);
         self.facts.addRef(from, { decl: key }, isCallee(parent, node) ? (parent.type === "NewExpression" ? "new" : "call") : "ref", line);
+        if (picksByKey(parent, node)) self.facts.indexed.push({ decl: key });
+        if (member && picksByKey(path.parentPath.parent, parent)) self.facts.indexed.push({ decl: member });
       },
       ObjectPattern(path) {
         if (path.listKey !== "params" || path.key !== 0) return;
@@ -1677,7 +1689,8 @@ class TemplateExtractor {
   constructor(facts, script, { content, startLine }) {
     this.facts = facts;
     this.script = script;
-    this.content = content;
+    // Vue 2's compiler reads only the first of several top-level elements.
+    this.content = `<div>${content}</div>`;
     this.startLine = startLine;
     this.tags = [];
   }
@@ -1686,6 +1699,7 @@ class TemplateExtractor {
     const result = sfc.compileTemplate({
       source: this.content,
       filename: this.facts.file,
+      isTS: true,
       compilerOptions: { outputSourceRange: true },
     });
     (result.errors || []).slice(0, 3).forEach((e) => this.facts.errors.push(`template: ${String(e.msg || e).slice(0, 200)}`));
@@ -1850,14 +1864,20 @@ class TemplateExtractor {
     if (node.type === "MemberExpression" && !node.computed && parent?.type !== "MemberExpression") {
       const chain = memberChain(node);
       if (chain[0] === "$store") this.script.recordStoreRead(node, "#template", line);
+      if (chain[0] === "this") this.useName(chain[1], chain.length === 2 && isCallee(parent, node), line);
       const setup = this.script.setup;
       if (setup?.propsVar && chain[0] === setup.propsVar) setup.addPropRef("#template", chain[1], line);
     }
     if (node.type !== "Identifier" || !isReferencePosition(node, parent)) return;
     const name = node.name;
     if (scope.has(name) || TEMPLATE_GLOBALS.has(name) || name.startsWith("$") || name === "_") return;
+    this.useName(name, isCallee(parent, node), line);
+  }
+
+  useName(name, called, line) {
+    if (!name || name.startsWith("$")) return;
     const target = this.script.templateTarget(name);
-    if (target) this.facts.addRef("#template", target, isCallee(parent, node) ? "call" : "ref", line);
+    if (target) this.facts.addRef("#template", target, called ? "call" : "ref", line);
   }
 }
 

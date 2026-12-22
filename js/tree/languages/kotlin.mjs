@@ -68,6 +68,8 @@ function declareType(node, w) {
       const { words: marks, ...rest } = mods(p, w);
       w.def(p, "field", childOf(p, "identifier").text, { ...rest, type: typeIn(p) });
       w.typeRef(typeIn(p), p);
+      const declared = childOf(p, ...TYPES);
+      named(p).filter((n) => n.startIndex > declared.startIndex).forEach((n) => w.visit(n));
     }
     bases.forEach((b) => w.typeRef(b, node));
     if (supers) for (const d of childrenOf(supers, "delegation_specifier")) childrenOf(d, "constructor_invocation").forEach((c) => w.visit(childOf(c, "value_arguments")));

@@ -101,4 +101,100 @@ RSpec.describe "Working out what a call means" do
     @graph = build_graph("Run.java" => "package shop;\npublic class Run { void go() { Integer.toString(1); } }\n")
     expect(graph.unresolved).to be_empty
   end
+
+  it "keeps a call by name when the receiver's class has no such method" do
+    graph = build_graph("shop.py" => <<~PYTHON)
+      class Plugin: pass
+      class Webauthn(Plugin):
+          def wait_for(self): pass
+      class Login:
+          def __init__(self, plugin: Plugin): self.plugin = plugin
+          def run(self): self.plugin.wait_for()
+    PYTHON
+    expect(Codegraph::Query.new(graph).references(target: "py:shop.Webauthn#wait_for", include_name_only: true)).to include "name-only  py:shop.Login#run"
+  end
+
+  it "keeps a call by name when the receiver's class is only known to a variable" do
+    graph = build_graph("models.py" => "class Wishlist:\n    def editable(self): pass\n", "views.py" => <<~PYTHON)
+      from django.shortcuts import get_object_or_404
+      from loading import get_model
+      Wishlist = get_model("wishlists", "Wishlist")
+      def show(key):
+          wishlist = get_object_or_404(Wishlist, key=key)
+          return wishlist.editable()
+    PYTHON
+    expect(Codegraph::Query.new(graph).references(target: "py:models.Wishlist#editable", include_name_only: true)).to include "name-only  py:views.show"
+  end
+
+  it "lets a Kotlin extension function call the methods of the class it's written in" do
+    graph = build_graph("Recorder.kt" => <<~KOTLIN)
+      package app
+      class Data
+      class Recorder {
+        private fun stop() {}
+        private fun Data.configure() { stop() }
+      }
+    KOTLIN
+    expect(graph.in_edges("kt:app.Recorder#stop", type: :calls).pluck(:from)).to eq ["kt:app.Recorder#configure"]
+  end
+
+  it "follows a Java reference to a method of a class that has a constructor" do
+    graph = build_graph("Fetcher.java" => <<~JAVA)
+      package app;
+      class Fetcher {
+        Fetcher() {}
+        void fetch(Client client) { client.onError(Fetcher::explain); }
+        private static String explain(String error) { return error; }
+      }
+    JAVA
+    expect(graph.in_edges("java:app.Fetcher#explain", type: :references).pluck(:from)).to eq ["java:app.Fetcher#fetch"]
+  end
+
+  it "reads the calls in a Kotlin constructor's default values" do
+    graph = build_graph("Signer.kt" => "package app\nclass Key\nfun Key.info(): String? = null\nclass Signer(private val key: Key, val info: String? = key.info())\n")
+    expect(graph.in_edges("kt:app.info", type: :calls).pluck(:from)).to eq ["kt:app.Signer"]
+  end
+
+  it "keeps a call by name when it's made on what a Kotlin builder block runs on" do
+    graph = build_graph("Flow.kt" => <<~KOTLIN)
+      package app
+      class Robot { fun tapLogin() {} }
+      fun login(block: Robot.() -> Unit) { Robot().block() }
+      fun flow() { login { tapLogin() } }
+    KOTLIN
+    expect(Codegraph::Query.new(graph).references(target: "kt:app.Robot#tapLogin", include_name_only: true)).to include "name-only  kt:app.flow"
+  end
+
+  it "keeps a call by name when it could reach one of several extension functions" do
+    graph = build_graph("Text.kt" => <<~KOTLIN)
+      package app
+      fun Widget.draw() {}
+      fun Panel.draw() {}
+      fun show(shape: lib.Shape) { shape.draw() }
+    KOTLIN
+    expect(Codegraph::Query.new(graph).unused(kind: "function")).to match(/name-only:\n  kt:app.draw/)
+  end
+
+  it "finds a Kotlin extension on a subtype the code has already checked for" do
+    files = { "Request.kt" => <<~KOTLIN }
+      package app
+      sealed class Request {
+        class Fillable : Request()
+      }
+      fun Request.Fillable.toItem() = 1
+      fun run(request: Request) = when (request) { is Request.Fillable -> request.toItem() }
+    KOTLIN
+    expect(callees("kt:app.run", files)).to include "kt:app.toItem"
+  end
+
+  it "finds a Kotlin extension on a type that wraps another" do
+    files = { "Results.kt" => <<~KOTLIN }
+      package app
+      class Item
+      class Store { fun load(): Result<Item> = TODO() }
+      fun <T> Result<T>.orEmpty() = 1
+      fun run(store: Store) = store.load().orEmpty()
+    KOTLIN
+    expect(callees("kt:app.run", files)).to include "kt:app.orEmpty"
+  end
 end

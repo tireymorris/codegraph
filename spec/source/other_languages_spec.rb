@@ -100,4 +100,37 @@ RSpec.describe "Rust, Elixir, Lua and C" do
     graph = build_graph("a.swift" => "import LeafKit\nstruct A {}\n", "b.swift" => "struct B {}\n")
     expect(graph.node?("swift:")).to be false
   end
+
+  it "outlines every version of an overloaded method" do
+    graph = build_graph("Order.java" => "class Order {\n  void add(int a) {}\n\n  void add(String a) {}\n}\n")
+    expect(Codegraph::Query.new(graph).outline(file: "Order.java").lines.grep(/#add/).map(&:to_i)).to eq [2, 4]
+  end
+
+  it "keeps the `main` of each C program apart" do
+    graph = build_graph("get.c" => "static void fetch(void) {}\nint main(void) { fetch(); }\n", "put.c" => "static void send(void) {}\nint main(void) { send(); }\n")
+    callers = %w[get.c put.c].map { |file| graph.nodes_in_file(file).find { it[:name] == "main" }[:id] }
+    expect(callers.map { graph.out_edges(it, type: :calls).pluck(:to) }).to eq [["c:fetch@get.c"], ["c:send@put.c"]]
+  end
+
+  it "reads the functions and components an Elixir template calls" do
+    graph = build_graph(
+      "mix.exs" => "",
+      "lib/web/page_html.ex" => <<~ELIXIR,
+        defmodule Web.PageHTML do
+          def show(assigns) do
+            ~H"""
+            <.title />
+            {total(assigns)}
+            """
+          end
+          def title(assigns), do: assigns
+          def total(assigns), do: assigns
+          def footer(assigns), do: assigns
+        end
+      ELIXIR
+      "lib/web/page_html/index.html.heex" => "<p>\n<Web.PageHTML.footer /> {total(@order)}\n</p>\n"
+    )
+    expect(graph.out_edges("ex:Web.PageHTML.show", type: :calls).pluck(:to, :line)).to contain_exactly(["ex:Web.PageHTML.title", 4], ["ex:Web.PageHTML.total", 5])
+    expect(graph.out_edges("view:lib/web/page_html/index.html.heex", type: :calls).pluck(:to)).to contain_exactly("ex:Web.PageHTML.footer", "ex:Web.PageHTML.total")
+  end
 end

@@ -80,4 +80,9 @@ RSpec.describe "Framework models, messages and templates" do
     expect(targets("php:C#show", :renders)).to eq ["view:resources/views/orders/show.blade.php"]
     expect(targets("view:resources/views/orders/show.blade.php", :renders)).to eq ["view:resources/views/orders/row.blade.php"]
   end
+
+  it "reads the functions a Blade template calls" do
+    @graph = build_graph("app/helpers.php" => "<?php\nfunction money($x) { return $x; }\nclass Tax { static function add($x) { return $x; } }\n", "resources/views/total.blade.php" => "<h1>Total</h1>\n<p>{!! money(Tax::add($total)) !!}</p>\n")
+    expect(@graph.out_edges("view:resources/views/total.blade.php", type: :calls).pluck(:to, :line)).to contain_exactly(["php:money", 2], ["php:Tax#add", 2])
+  end
 end

@@ -87,4 +87,14 @@ RSpec.describe "TypeScript with types" do
     expect(used["read"]).to include "js:a.ts#Module.controllers"
     expect(used["list"]).to include "js:a.ts#Module.controllers"
   end
+
+  it "takes a dependency from npm even when a sample app has its name" do
+    files = {
+      "package.json" => %({ "name": "nest", "workspaces": ["packages/*"], "dependencies": { "fastify": "5.0.0", "common": "1.0.0" } }),
+      "sample/package.json" => %({ "name": "fastify" }), "sample/src/main.ts" => "export const start = () => 1;\n",
+      "packages/common/package.json" => %({ "name": "common" }), "packages/common/src/index.ts" => "export const shared = () => 1;\n",
+      "src/app.ts" => %(import { start } from "fastify";\nimport { shared } from "common";\nexport const run = () => { start(); shared(); };\n)
+    }
+    expect(callees("js:src/app.ts#run", files).grep(/\Ajs:/)).to eq ["js:packages/common/src/index.ts#shared"]
+  end
 end

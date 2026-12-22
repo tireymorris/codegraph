@@ -69,6 +69,8 @@ module Codegraph
 
       def callables = entities.each_value.select(&:callable?)
 
+      def extension?(name) = @extensions.key?(name)
+
       def files_defining(mod, member = nil)
         found = member && module_member(mod, member)
         return [found.entity.file] if found&.entity
@@ -614,7 +616,7 @@ module Codegraph
           method = receiver.entity&.type? && method_named(receiver.entity, fn[2], above: receiver.kind == :super)
           return as_value(method).tap { it.bound = bound_on(receiver, method.container) } if method
 
-          found = inside(receiver, fn[2])
+          found = inside(receiver, fn[2]) || extension_below(receiver, fn[2])
           return found if found
           return Value.new(:same, nil, [receiver]) if receiver.kind == :instance && receiver.entity && SAME_OBJECT.include?(fn[2])
           return Value.new(:same, nil, [Value.new(:instance, receiver.entity, [], false)]) if receiver.kind == :class && receiver.entity&.type?
@@ -658,14 +660,9 @@ module Codegraph
         return local if local && local != :unknown && local.kind != :instance
         return if local
 
-        if language.implicit_self? && (type = enclosing_type(file, owner))
-          outer = type
-          while outer
-            found = method_named(outer, name)
-            return as_value(found) if found
-
-            outer = outer.container
-          end
+        surrounding_types(file, owner).each do |type|
+          found = method_named(type, name)
+          return as_value(found) if found
         end
         lookup(name, file, owner)
       end
@@ -675,16 +672,25 @@ module Codegraph
         return if local == :unknown
         return local if local
 
-        if language.implicit_self? && (type = enclosing_type(file, owner))
-          outer = type
-          while outer
-            found = member(outer, name)
-            return settle(as_value(found)) if found && !found.type?
-
-            outer = outer.container
-          end
+        surrounding_types(file, owner).each do |type|
+          found = member(type, name)
+          return settle(as_value(found)) if found && !found.type? && !language.constructor?(name, type.name)
         end
         settle(lookup(name, file, owner))
+      end
+
+      # The types whose members code can name on their own, nearest first. An extension written inside a class sees both.
+      def surrounding_types(file, owner)
+        return [] unless language.implicit_self?
+
+        [enclosing_type(file, owner), entity_at(file, owner)&.container].uniq.flat_map do |type|
+          types = []
+          while type
+            types << type
+            type = type.container
+          end
+          types
+        end
       end
 
       # Reading a constant, field or property gives its value; anything else is itself.
@@ -843,7 +849,10 @@ module Codegraph
       end
 
       def instance_member(value, name)
-        value = unwrap(value) unless value.entity
+        unless value.entity
+          found = extension(value, name) and return found
+          value = unwrap(value)
+        end
         return inside(value, name) if value.kind == :record
         return extension(value, name) unless value.entity
 
@@ -864,6 +873,14 @@ module Codegraph
 
         names = value.entity ? lineage(value.entity).map(&:name) + external_bases(value.entity) : [short(value.ref)]
         as_value(@extensions[name].find { |method| names.include?(extended(method)) } || @extensions[name].find { ANYTHING.match?(extended(it)) })
+      end
+
+      # `if (request is Fillable) request.toItem()`: the extension is on a subtype the code has checked for.
+      def extension_below(value, name)
+        return unless value.entity&.type? && @extensions&.key?(name)
+
+        below = @extensions[name].select { |method| (type = type_named(Array(method.fetch(:extends)).first, method.file)&.entity) && lineage(type).include?(value.entity) }
+        as_value(below.first) if below.one?
       end
 
       def extended(method) = short(Array(method.fetch(:extends) || method.container.fetch(:extends)).first)

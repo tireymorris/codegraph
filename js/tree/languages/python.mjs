@@ -102,6 +102,12 @@ function define(node, w, decorators = []) {
 export default {
   grammar: "@repomix/tree-sitter-wasms/out/tree-sitter-python.wasm",
   on: {
+    // `"shop.context.branding"` in settings names what Django imports.
+    string(node, w) {
+      const words = text(node);
+      if (/^[A-Za-z_]\w*(\.\w+)*[.:]\w+$/.test(words)) w.ref(["path", words.replace(":", ".")], node);
+      return false;
+    },
     import_statement(node, w) {
       for (const part of named(node)) {
         if (part.type === "aliased_import") w.import({ name: field(part, "alias").text, module: field(part, "name").text }, node);

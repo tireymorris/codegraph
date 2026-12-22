@@ -167,7 +167,7 @@ module Codegraph
           end_line: node.location.end_line, visibility: !singleton && ALWAYS_PRIVATE.include?(node.name.to_s) ? :private : current_visibility(ctx, singleton),
           params: param_names(node.parameters), returns: nil, class_methods_block: ctx.class_methods
         }
-        @facts[:methods] << @facts[:methods][index].merge(singleton: false, visibility: :private) if module_function
+        copy_to_module(index) if module_function
         body_ctx = Context.new(scope: ctx.scope, method_index: index, singleton:, env:, view: ctx.view)
         visit(node.parameters, body_ctx)
         visit(node.body, body_ctx)
@@ -189,7 +189,22 @@ module Codegraph
         record_call(node, ctx)
         visit(node.receiver, ctx)
         visit(node.arguments, ctx)
+        visit_erb(node, ctx) if node.name == :new && node.receiver.is_a?(Prism::ConstantReadNode) && node.receiver.name == :ERB
         visit_call_block(node, ctx)
+      end
+
+      # `ERB.new("<%= total %>")` runs its tags on whatever object renders it, usually the one that holds it.
+      def visit_erb(node, ctx)
+        text = node.arguments&.arguments&.first
+        text = text.receiver if text.is_a?(Prism::CallNode) && text.name == :freeze
+        return unless string_like?(text)
+
+        parts = text.is_a?(Prism::StringNode) ? [text.content_loc] : text.parts.map(&:location)
+        return if parts.empty?
+
+        code = parts.map(&:slice).join.split(/(<%.*?%>)/m).map { |part| (tag = part[/\A<%(?![#%])[-=]*(.*?)-?%>\z/m, 1]) ? ";#{tag};" : part.gsub(/[^\n]/, "") }.join
+        parsed = Prism.parse("#{"\n" * (parts.first.start_line - 1)}#{code}")
+        visit(parsed.value, ctx.with(singleton: ctx.method_index ? ctx.singleton : false)) if parsed.success?
       end
 
       def visit_call_block(node, ctx)
@@ -233,6 +248,8 @@ module Codegraph
         when :include, :extend, :prepend
           kind = ctx.sclass && !ctx.class_methods ? :extend : name
           args.reverse_each do |arg|
+            next @facts[:mixins] << { scope: ctx.scope, kind:, line: node.location.start_line } if arg.is_a?(Prism::SelfNode)
+
             ref = const_ref(arg, ctx)
             ref ? @facts[:mixins] << { scope: ctx.scope, kind:, const: ref, line: node.location.start_line } : visit(arg, ctx)
             visit_const_ref(arg, ctx) if ref
@@ -282,7 +299,22 @@ module Codegraph
         end
       end
 
+      # `module_function` makes a public method on the module and leaves a private one for classes that include it.
+      def copy_to_module(index)
+        method = @facts[:methods][index]
+        @facts[:methods] << method.merge(singleton: false, visibility: :private, module_function: :copy)
+        method.merge!(singleton: true, visibility: :public, module_function: :original)
+      end
+
       def apply_visibility(scope, name, visibility, ctx)
+        if visibility == :module_function
+          index = @facts[:methods].rindex { it[:scope] == scope && it[:name] == name && !it[:singleton] }
+          return unless index
+
+          copy_to_module(index)
+          @facts.values_at(:calls, :strings).flatten.each { it[:singleton] = true if it[:method] == index }
+          return
+        end
         @facts[:dsl] << { scope:, singleton: true, name: visibility.to_s, args: [name], line: nil, block: false, sclass: ctx.sclass }
       end
 

@@ -100,7 +100,7 @@ module Codegraph
       check_direction(direction, %w[up down both])
       node = resolve(target)
       return method_hierarchy(node, direction) if node[:kind] == :method
-      return containment(node, direction) unless [*TYPE_KINDS, :external].include?(node[:kind])
+      return containment(node, direction) unless [*TYPE_KINDS, :external].include?(node[:kind]) || descendants(node[:id]).any?
 
       out = []
       if %w[both up].include?(direction)
@@ -194,18 +194,21 @@ module Codegraph
       return "#{source[:id]} and #{target[:id]} are the same node." if source[:id] == target[:id]
 
       types = known_types(types)
-      parents = { source[:id] => nil }
-      frontier = [source[:id]]
+      start = [source[:id], owner_of(source[:id])]
+      parents = { start => nil }
+      frontier = [start]
       max_depth.to_i.times do |level|
         next_frontier = []
-        frontier.each do |id|
-          step_edges(id, "out", types, start: level.zero?, goal: target[:id]).each do |edge|
-            next if parents.key?(edge[:to])
+        frontier.each do |step|
+          id, owner = step
+          (step_edges(id, "out", types, start: level.zero?, goal: target[:id]) + overriding(id, owner, types)).each do |edge|
+            reached = [edge[:to], class_reached(edge, owner)]
+            next if parents.key?(reached) || parents.key?([edge[:to], nil])
 
-            parents[edge[:to]] = edge
-            return render_path(parents, target[:id]) if edge[:to] == target[:id]
+            parents[reached] = [edge, step]
+            return render_path(parents, reached) if edge[:to] == target[:id]
 
-            next_frontier << edge[:to]
+            next_frontier << reached
           end
         end
         frontier = next_frontier
@@ -258,7 +261,7 @@ module Codegraph
       raise ArgumentError, "Nothing in the code uses a spec: the test runner finds and runs them all." if kinds.include?(:spec)
 
       candidates = @graph.nodes.values.select do |node|
-        kinds.include?(node[:kind]) && !node[:props][:generated_by] && in_prefix?(node, path_prefix) && !entry_point?(node)
+        kinds.include?(node[:kind]) && !node[:props][:generated_by] && node[:props][:module_function] != :copy && in_prefix?(node, path_prefix) && !entry_point?(node)
       end
       usages = candidates.index_with { |node| outside_usages(node) }
       dead = candidates.select { usages[it].empty? }
@@ -300,9 +303,8 @@ module Codegraph
       nodes = @graph.nodes_in_file(file).reject { it[:kind] == :file }
       return "Nothing indexed for #{file}." if nodes.empty?
 
-      nodes.sort_by { location_in(it, file)&.dig(:line) || 0 }.map do |node|
-        loc = location_in(node, file)
-        "#{loc && loc[:line]}#{"-#{loc[:end_line]}" if loc&.dig(:end_line)}  #{node[:kind]} #{node[:id]}"
+      nodes.flat_map { |node| node[:locations].select { it[:file] == file }.map { [it, node] } }.sort_by { |spot, _| spot[:line] || 0 }.map do |spot, node|
+        "#{spot[:line]}#{"-#{spot[:end_line]}" if spot[:end_line]}  #{node[:kind]} #{node[:id]}"
       end.join("\n")
     end
 
@@ -441,11 +443,13 @@ module Codegraph
     def incoming_usages(node)
       return @graph.in_edges(node[:id]) if node[:kind] == :name
 
-      edges = @graph.in_edges(node[:id]).select { USAGE_EDGES.include?(it[:type]) && it[:from] != node[:id] }
+      ids = module_function_ids(node)
+      edges = ids.flat_map { @graph.in_edges(it) }.select { USAGE_EDGES.include?(it[:type]) && ids.exclude?(it[:from]) }
       edges += @graph.in_edges(node[:id].sub(/\Avue:/, "js:"), type: :imports) if node[:kind] == :vue_component
       # A component's module exporting it isn't a use; importing that module is.
       edges.reject! { it[:type] == :exports && it[:from] == node[:id].sub(/\Avue:/, "js:") } if node[:kind] == :vue_component
       edges += container_usages(node) if node[:kind] == :js_variable
+      edges += indexed_usages(node) if node[:kind] == :js_function
       if node[:kind] == :method && node[:props][:owner]
         owner_chain = ancestors(owner_id(node)).map { bare(it) }
         @graph.out_edges(node[:id], type: :overrides).each do |edge|
@@ -459,6 +463,13 @@ module Codegraph
         end
       end
       edges
+    end
+
+    # `module_function` defines a method twice: once on the module, once for classes that include it.
+    def module_function_ids(node)
+      return [node[:id]] unless node[:props][:module_function]
+
+      %w[. #].map { "#{owner_id(node)}#{it}#{node[:name]}" }
     end
 
     # Nodes whose uses count as uses of this one.
@@ -538,6 +549,17 @@ module Codegraph
         .flat_map { incoming_usages(it) }
     end
 
+    # `RULES[country].check()` may call the `check` of any entry.
+    def indexed_usages(node)
+      holder = node
+      seen = [node]
+      while (holder = @graph.in_edges(holder[:id], type: :contains).filter_map { @graph.node(it[:from]) }.find { it[:kind] == :js_variable && seen.exclude?(it) })
+        seen << holder
+        return @graph.in_edges(holder[:id]).select { USAGE_EDGES.include?(it[:type]) } if holder[:props][:indexed]
+      end
+      []
+    end
+
     def all_name_only_sites(node) = [node, *(node[:kind] == :file ? definitions(node) : parts(node))].flat_map { name_only_sites(it) }
 
     def name_only_sites(node)
@@ -553,7 +575,7 @@ module Codegraph
     end
 
     def source_name_only_sites(node)
-      return [] unless node[:kind] == :method
+      return [] unless node[:kind] == :method || node[:props][:extends]
 
       related = node[:props][:owner] ? (ancestors(owner_id(node)) + descendants(owner_id(node))).map { bare(it) } : []
       (@graph.unresolved["#{language_prefix(node[:id])}#{node[:name]}"] || []).select { |_, _, _, receiver, _| receiver.nil? || related.include?(receiver) }
@@ -623,12 +645,35 @@ module Codegraph
       end
     end
 
+    # The class a call runs on. A base method calling its own method stays on the subclass the path came through.
+    def class_reached(edge, owner)
+      return owner_of(edge[:to]) if edge[:type] == :overridden_by
+      return owner || owner_of(edge[:from]) if %i[overrides super].include?(edge[:type])
+
+      receiver = edge[:props][:receiver] or return
+      caller_owner = owner_of(edge[:from])
+      on_self = owner && caller_owner && receiver == bare(caller_owner) && ancestors(owner).include?(caller_owner)
+      on_self ? owner : "#{language_prefix(edge[:to])}#{receiver}"
+    end
+
+    # A call to a base class's method runs the version of the class it was made on, or any subclass's when that's unknown.
+    def overriding(id, owner, types)
+      return [] unless types.nil? || types.include?(:calls)
+
+      edges = @graph.in_edges(id, type: :overrides)
+      edges = edges.select { related_classes(owner).include?(owner_of(it[:from])) } if owner && edges.any?
+      edges.map do |edge|
+        spot = @graph.node(edge[:from])&.dig(:locations, 0) || {}
+        { from: id, to: edge[:from], type: :overridden_by, file: spot[:file], line: spot[:line], props: {} }
+      end
+    end
+
+    def related_classes(owner) = (@related_classes ||= {})[owner] ||= [owner, *ancestors(owner), *descendants(owner)].to_set
+
     def render_path(parents, target)
       steps = []
-      edge = parents[target]
-      while edge
+      while (edge, target = parents[target])
         steps.unshift(edge)
-        edge = parents[edge[:from]]
       end
       ([steps.first[:from]] + steps.map { "  -#{it[:type]}-> #{it[:to]}#{" (#{it[:file]}:#{it[:line]})" if it[:file]}" }).join("\n")
     end
@@ -675,8 +720,6 @@ module Codegraph
       loc = node[:locations].first
       loc ? "  (#{loc[:file]}:#{loc[:line]})" : ""
     end
-
-    def location_in(node, file) = node[:locations].find { it[:file] == file }
 
     def in_prefix?(node, prefix) = prefix.nil? || node[:locations].any? { it[:file].to_s.start_with?(prefix) }
   end

@@ -100,7 +100,7 @@ module Codegraph
                 id, kind: :method, name: method[:name], lang: :ruby, file: method[:file], line: method[:line],
                     end_line: method[:end_line], owner:, singleton: side == :singleton, visibility: method[:visibility],
                     params: method[:params], generated_by: method[:generated_by], column: method[:column],
-                    returns: describe_type(method)
+                    returns: describe_type(method), module_function: method[:module_function]
               )
               @graph.add_edge("rb:#{owner}", id, :contains) unless owner == "Object"
               emit_method_relations(owner, side, method, id)
@@ -144,6 +144,8 @@ module Codegraph
             @graph.add_edge(id, ensure_const_node(decl.superclass), :inherits, file: scope.file, line: scope.fact[:line])
           end
           decl.mixins.each do |mixin|
+            next if mixin[:qname] == decl.qname
+
             type = { include: :includes, extend: :extends, prepend: :prepends }[mixin[:kind]]
             @graph.add_edge(id, ensure_const_node(mixin[:qname]), type, file: mixin[:file], line: mixin[:line])
           end
@@ -363,7 +365,8 @@ module Codegraph
         elsif call[:receiver] == [:self] && type&.first == :instance && (implementations = subclass_implementations(type[1], name)).any?
           implementations.each { @graph.add_edge(from, @program.method_id(it[:owner], it[:side], it[:name]), :dispatches, file:, line: call[:line], confidence: :heuristic, via: "subclass", receiver: type[1]) }
         else
-          add_unresolved(name, from, file, call[:line], type && type[1], confidence)
+          # A guessed class without the method was probably the wrong guess.
+          add_unresolved(name, from, file, call[:line], (type[1] if type && confidence != :heuristic), confidence)
         end
       end
 

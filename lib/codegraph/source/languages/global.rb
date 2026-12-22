@@ -41,6 +41,7 @@ module Codegraph
 
         def prepare(_project, facts)
           @by_name = facts.keys.group_by { File.basename(it) }
+          @several_programs = facts.each_value.count { |data| data[:defs].any? { main?(it) } } > 1
         end
 
         def import_module(import, _file) = (import[:module] if import[:namespace])
@@ -56,9 +57,11 @@ module Codegraph
 
         def visible_modules(file, module_name) = ["@#{file}", *enclosing_modules(module_name)]
 
-        def private_module(raw, file) = ("@#{file}" if raw[:kind] == "function" && raw[:visibility] == "private")
+        def private_module(raw, file) = ("@#{file}" if raw[:kind] == "function" && (raw[:visibility] == "private" || (@several_programs && main?(raw))))
 
         private
+        def main?(raw) = raw[:kind] == "function" && raw[:name] == "main"
+
         def shared(left, right) = left.split("/").zip(right.split("/")).take_while { |a, b| a == b }.size
       end
 

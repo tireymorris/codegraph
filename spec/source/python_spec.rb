@@ -88,4 +88,9 @@ RSpec.describe "Python" do
     expect(query.unused(kind: "function")).to match(/py:shop.views.every.*spec-only:\n  py:shop.views.show/m)
     expect(query.references(target: "shop.views.show")).to include("tests/test_views.py:4")
   end
+
+  it "follows a dotted name in a string, as settings and test patches use" do
+    graph = build_graph("shop/context.py" => "def branding(request): return {}\n", "settings.py" => "CONTEXT = {'processors': ['shop.context.branding', 'not.here']}\n")
+    expect(Codegraph::Query.new(graph).references(target: "py:shop.context.branding")).to match(/\A1 reference.*settings.py:1/m)
+  end
 end

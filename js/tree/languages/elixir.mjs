@@ -53,6 +53,15 @@ function define(node, w, target) {
 export default {
   grammar: "@repomix/tree-sitter-wasms/out/tree-sitter-elixir.wasm",
   on: {
+    // `{total(order)}` and `<.title />` in a ~H template call functions.
+    sigil(node, w) {
+      if (!node.text.startsWith("~H")) return false;
+      for (const pattern of [/(?<![\w.:@])(?:([A-Z][\w.]*)\.)?([a-z_]\w*[?!]?)\(/g, /<([A-Z][\w.]*)?\.([a-z_]\w*)/g])
+        for (const { 1: module, 2: name, index } of node.text.matchAll(pattern)) {
+          const line = w.line(node) + node.text.slice(0, index).split("\n").length - 1;
+          w.facts.calls.push({ owner: w.owner, expr: ["call", module ? ["dot", ["id", module], name] : ["id", name], [], {}, line], line });
+        }
+    },
     call(node, w) {
       const target = field(node, "target");
       const name = target.type === "identifier" ? target.text : null;

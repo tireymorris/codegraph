@@ -17,6 +17,11 @@ module Codegraph
           /\{\{-?\s*(?:template|block)\s+"([^"]+)"/, /<x-([\w.-]+)/, /th:(?:replace|insert|include)="~?\{?\s*([\w\/.-]+)/, /<partial\s+name="([^"]+)"/, /\bLayout\s*=\s*"([^"]+)"/,
           /\{\{>\s*([\w\/.-]+)/, /<%-\s*include\(\s*['"]([^'"]+)['"]/
         ].freeze
+        # A type, when one is named, and the function called.
+        CALLS = {
+          php: [/(?<![\w$>:@\\])(?:([A-Z]\w*)::)?([a-z_]\w*)\(/],
+          elixir: [/(?<![\w.:@])(?:([A-Z][\w.]*)\.)?([a-z_]\w*[?!]?)\(/, /<([A-Z][\w.]*)?\.([a-z_]\w*)/]
+        }.freeze
         LINKS = [/\{%-?\s*url\s+["']([^"']+)["']/, /\b(?:route|path|url_for)\(\s*["']([^"']+)["']/].freeze
         NAMED = %w[route reverse reverse_lazy redirect redirectToRoute generateUrl url_for to_route].freeze
 
@@ -25,6 +30,7 @@ module Codegraph
           return named_links if @files.empty?
 
           link_templates
+          link_calls
           mark_named
           sites.each { rendered(it) if RENDER.include?(it.name) }
           sites.each { twirl(it) } if language.name == :scala
@@ -85,6 +91,22 @@ module Codegraph
             end
           end
         end
+
+        def link_calls
+          patterns = CALLS[language.name] or return
+          callables = entities.select(&:callable?).group_by(&:name)
+          @files.each do |file|
+            @project.read(file).each_line.with_index(1) do |text, line|
+              patterns.flat_map { text.scan(it) }.each do |type, name|
+                found = callables.fetch(name, []).select { type ? it.container&.name.to_s.end_with?(type) : it.container.nil? || language.name == :elixir }
+                target = found.max_by { shared_start(it.file, file) }
+                @graph.add_edge(node(file), target.id, :calls, file:, line:, confidence: :heuristic) if target
+              end
+            end
+          end
+        end
+
+        def shared_start(left, right) = left.chars.zip(right.chars).take_while { |a, b| a == b }.size
 
         # Two languages may render the same templates.
         def add(from, to, type, file, line)

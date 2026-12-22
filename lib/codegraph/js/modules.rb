@@ -12,6 +12,7 @@ module Codegraph
       BUILT = %r{(^|/)(node_modules|coverage|builds?|vite-[^/]+|dist|public/assets)/}
       RAILS_ROOTS = %w[app/javascript app/assets/javascripts spec/javascript stories src js lib test].freeze
       LONG_LINES = 300
+      DEPENDENCIES = %w[dependencies devDependencies peerDependencies optionalDependencies].freeze
       ENTRY_POINTS = %w[src/index index src/main main src/lib/index lib/index].freeze
 
       def initialize(root)
@@ -107,9 +108,34 @@ module Codegraph
         end
         name = spec.start_with?("@") ? spec.split("/").first(2).join("/") : spec.split("/").first
         dir = packages[name] or return
+        return if from_registry?(from, name, dir)
+
         rest = spec.delete_prefix(name).delete_prefix("/")
         manifest = json(join(dir, "package.json"))
         exported(dir, manifest["exports"], rest.empty? ? "." : "./#{rest}") || (rest.empty? ? entry(dir, manifest) : file_at(join(dir, rest)) || file_at(join(dir, "src/#{rest}")))
+      end
+
+      # A declared dependency comes from npm unless the project's workspaces hold it, whatever else shares its name.
+      def from_registry?(from, name, dir)
+        version = ancestors(from).lazy.map { manifest_in(it) }.filter_map { |manifest| manifest.values_at(*DEPENDENCIES).grep(Hash).filter_map { it[name] }.first }.first
+        version && !version.to_s.match?(/\A(workspace|file|link|portal):/) && !workspace?(dir)
+      end
+
+      def workspace?(dir) = workspaces.any? { File.fnmatch?(it.sub(/\*\*\z/, "**/*"), dir, File::FNM_PATHNAME) }
+
+      def workspaces
+        @workspaces ||= begin
+          given = @project.named("package.json", "lerna.json").flat_map do |file|
+            listed = json(file).values_at("workspaces", "packages").flat_map { it.is_a?(Hash) ? it["packages"] : it }
+            listed.grep(String).map { join(File.dirname(file), it) }
+          end
+          given + @project.named("pnpm-workspace.yaml").flat_map { |file| @project.read(file).scan(/^\s*-\s*["']?([^"'\s#]+)/).flatten.map { join(File.dirname(file), it) } }
+        end
+      end
+
+      def manifest_in(dir)
+        file = join(dir, "package.json")
+        @project.file?(file) ? json(file) : {}
       end
 
       def entry(dir, manifest)
