@@ -219,7 +219,7 @@ export default {
     string_literal: (n) => ["str", text(n)],
     element_value_array_initializer: (n, w) => ["list", named(n).map((x) => w.expr(x))],
     array_initializer: (n, w) => ["list", named(n).map((x) => w.expr(x))],
-    class_literal: (n) => ["type", type(named(n)[0])],
+    class_literal: (n) => ["type", ["Class", type(named(n)[0])]],
     lambda_expression: (n) => spanOf(n),
     method_reference: (n, w) => ["ref", w.expr(named(n)[0]), named(n)[1]?.text],
     ternary_expression: (n, w) => w.expr(field(n, "consequence")) ?? w.expr(field(n, "alternative")),

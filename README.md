@@ -37,6 +37,8 @@ Compared with what each language's compiler-based indexer (SCIP) says about uses
 | django-oscar           | Python     | 3,346  | 99.7% | 100%                         |
 | listmonk               | Go         | 2,944  | 99.2% | 100%                         |
 | lemmy                  | Rust       | 1,668  | 99.4% | 100%                         |
+| CleanArchitecture      | C#         | 335    | 98.8% | 100%                         |
+| halo                   | Java       | 14,956 | 86.4% | 99.9%                        |
 
 Those projects were used while building it. These had not been seen before, and are the numbers from the first run:
 
@@ -49,6 +51,8 @@ Those projects were used while building it. These had not been seen before, and 
 | dispatch      | Python     | 4,971  | 98.4% | 100%                         |
 | nest (`core`) | TypeScript | 2,805  | 92.9% | 99.4%                        |
 
+Halo uses Lombok, so a use of a getter that Lombok writes counts as found when it links to the field. Most of what's missed there is lambdas and method references whose types come from libraries, and annotation arguments.
+
 The other languages were checked by reading random samples from real projects, not against a compiler.
 
 Routes were compared with a plain text count of route declarations in 21 real apps, among them Gitea, Zulip, Polar, Jellyfin, BookStack, Vaultwarden, Plausible and GitBucket: 5,333 of 5,369 were found (99.3%). Some of the rest only set a prefix; the real misses are mostly Scala that the parser can't read and Ktor paths built at runtime.
@@ -59,7 +63,7 @@ Routes were compared with a plain text count of route declarations in 21 real ap
 
 ```
 bin/benchmark                 # the 6 quick projects, a few seconds
-bin/benchmark --full          # all 22, about a minute
+bin/benchmark --full          # all 25, about a minute
 bin/benchmark nest umami      # only these
 bin/benchmark --full --update # accept the results as the new baseline
 ```

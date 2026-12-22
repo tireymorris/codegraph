@@ -40,6 +40,12 @@ function nameIn(node) {
   return current;
 }
 
+function isArray(node) {
+  let current = node;
+  while (current && current.type !== "array_declarator") current = field(current, "declarator");
+  return Boolean(current);
+}
+
 function functionIn(node) {
   let current = node;
   while (current && current.type !== "function_declarator") current = field(current, "declarator") ?? (current.type === "reference_declarator" ? named(current)[0] : null);
@@ -55,6 +61,17 @@ function visibility(node, w) {
     before = before.previousNamedSibling;
   }
   return w.structs ? "public" : "private";
+}
+
+// GoogleTest turns `TEST_F(Fixture, Name) { … }` into a `Fixture_Name_Test` that inherits the fixture.
+function googleTest(node, w, declarator) {
+  const macro = field(node, "type") ? null : field(declarator, "declarator").text;
+  const names = named(field(declarator, "parameters")).map((p) => p.text);
+  if (!/^(TEST|TEST_F|TEST_P|TYPED_TEST|TYPED_TEST_P)$/.test(macro) || names.length !== 2) return false;
+  const fixture = macro === "TEST" ? undefined : names[0];
+  const index = w.def(node, fixture ? "method" : "function", `${names.join("_")}_Test`, { of: fixture });
+  w.within(index, () => w.visit(field(node, "body")));
+  return true;
 }
 
 function fn(node, w, declarator, body) {
@@ -119,7 +136,7 @@ function declaration(node, w) {
     const name = nameIn(d)?.text;
     const value = d.type === "init_declarator" ? field(d, "value") : field(node, "default_value");
     const expr = value?.type === "argument_list" ? newExpr(value, declared, args(value, w)) : value?.type === "initializer_list" && !Array.isArray(declared) ? newExpr(value, declared) : w.expr(value);
-    const props = { type: declared, value: expr };
+    const props = { type: declared && isArray(d) ? ["c_array", declared] : declared, value: expr };
     if (!name) continue;
     if (inType) w.def(d, "field", name, { ...props, visibility: visibility(node, w) });
     else if (!owner || owner.kind === "module") w.def(d, "constant", name, props);
@@ -187,6 +204,7 @@ export default {
     function_definition(node, w) {
       const made = functionIn(field(node, "declarator"));
       if (!made) return false;
+      if (googleTest(node, w, made)) return;
       fn(node, w, made, field(node, "body") ?? childOf(node, "try_statement"));
     },
     declaration,

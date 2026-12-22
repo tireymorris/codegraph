@@ -35,6 +35,9 @@ module Codegraph
       # The field a generated method such as `getPrice` reads.
       def accessor_field(_name) = nil
 
+      # How the class behind a name that a library's base class provides ends, such as `Mapper` for FastEndpoints' `Map`.
+      def provided_role(_name) = nil
+
       # Whether `store::Finder` can start from a module inside the current one.
       def nested_modules? = @nested_modules
 

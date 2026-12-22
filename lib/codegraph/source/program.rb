@@ -11,7 +11,7 @@ module Codegraph
 
       # Types that stand for what they hold when a member isn't their own.
       WRAPPERS = %w[
-        Promise Task ValueTask Future CompletableFuture Deferred Awaitable Coroutine Mono Lazy Provider ObjectProvider Supplier Optional Option
+        c_array Promise Task ValueTask Future CompletableFuture Deferred Awaitable Coroutine Mono Lazy Provider ObjectProvider Supplier Optional Option
         Result Arc Rc Box Mutex RwLock RefCell Cell Ref MutexGuard Pin Cow Weak unique_ptr shared_ptr weak_ptr optional ActionResult
         ResponseEntity Awaited Partial Required Readonly Pick Omit NonNullable Mocked MockedObject Mapped Annotated Type type Class ClassVar Final State StateFlow MutableState Observable Signal WritableSignal Data Produced
       ].freeze
@@ -88,6 +88,14 @@ module Codegraph
 
         found = member(type, name)
         as_value(found) if found && !found.type?
+      end
+
+      # Lombok writes the getter an interface asks for, so only its field is in the source.
+      def implemented(entity, found)
+        return found unless found && found.container&.kind == :interface && (field = language.accessor_field(found.name))
+
+        written = member(entity, field)
+        written&.kind == :field && written.file.end_with?(".java") ? written : found
       end
 
       # The class, then its bases, nearest first.
@@ -391,8 +399,10 @@ module Codegraph
         facts.each { |file, data| data[:vars].each { ((@locals[[file, it[:owner]]] ||= {})[it[:name]] ||= []) << it } }
       end
 
-      def resolve_bases(entity)
-        entity.defs.flat_map { |file, raw| Array(raw[:bases]).map { |base| [file, base] } }.filter_map do |file, base|
+      def resolve_bases(entity) = types_named_in(entity, :bases)
+
+      def types_named_in(entity, part)
+        entity.defs.flat_map { |file, raw| Array(raw[part]).map { |base| [file, base] } }.filter_map do |file, base|
           name = Array(base).first
           found = type_named(name, file, entity.defs.first[1][:parent])
           found = nil if found&.entity.equal?(entity)
@@ -551,7 +561,7 @@ module Codegraph
         return if fn.nil?
 
         callee = callee_of(expr, file, owner, line)
-        found = callee && returned(callee, (fn[2] if fn[0] == "dot"))
+        found = callee && returned(callee, fn[0] == "dot" ? fn[2] : (fn[1] if fn[0] == "id" && language.accessor_field(fn[1])))
         given = fn[0] == "id" ? fn[2] : (fn[3] if fn[0] == "dot")
         found = made(found, expr[2], given, file, owner, line) if callee&.kind == :class
         names = callee&.kind == :function && parameters_of(callee.entity)
@@ -613,11 +623,11 @@ module Codegraph
           receiver = bounded(evaluate(fn[1], file, owner, line))
           return lone_extension(fn[2], file) if receiver.nil?
 
-          method = receiver.entity&.type? && method_named(receiver.entity, fn[2], above: receiver.kind == :super)
+          method = receiver.entity&.type? && implemented(receiver.entity, method_named(receiver.entity, fn[2], above: receiver.kind == :super))
           return as_value(method).tap { it.bound = bound_on(receiver, method.container) } if method
 
           found = inside(receiver, fn[2]) || extension_below(receiver, fn[2])
-          return found if found
+          return closest_extension(found, fn[2], file, owner) if found
           return Value.new(:same, nil, [receiver]) if receiver.kind == :instance && receiver.entity && SAME_OBJECT.include?(fn[2])
           return Value.new(:same, nil, [Value.new(:instance, receiver.entity, [], false)]) if receiver.kind == :class && receiver.entity&.type?
 
@@ -660,11 +670,12 @@ module Codegraph
         return local if local && local != :unknown && local.kind != :instance
         return if local
 
-        surrounding_types(file, owner).each do |type|
+        types = surrounding_types(file, owner)
+        types.each do |type|
           found = method_named(type, name)
-          return as_value(found) if found
+          return as_value(implemented(type, found)) if found
         end
-        lookup(name, file, owner)
+        lookup(name, file, owner) || types.lazy.filter_map { generated_accessor(it, name) }.first
       end
 
       def identifier(name, file, owner, line)
@@ -676,7 +687,15 @@ module Codegraph
           found = member(type, name)
           return settle(as_value(found)) if found && !found.type? && !language.constructor?(name, type.name)
         end
-        settle(lookup(name, file, owner))
+        settle(lookup(name, file, owner)) || provided(name, file, owner)
+      end
+
+      # What a library's base class offers under a name, when its type is one the project passed in.
+      def provided(name, file, owner)
+        return unless (role = language.provided_role(name)) && (type = enclosing_type(file, owner))
+
+        given = Array(type.fetch(:bases)).grep(Array).flat_map { |_, *args| args.filter_map { typed(it, type.file) } }
+        given.find { |value| value.entity && external_bases(value.entity).any? { short(it).end_with?(role) } }
       end
 
       # The types whose members code can name on their own, nearest first. An extension written inside a class sees both.
@@ -686,11 +705,16 @@ module Codegraph
         [enclosing_type(file, owner), entity_at(file, owner)&.container].uniq.flat_map do |type|
           types = []
           while type
-            types << type
+            types.push(type, *promised_types(type))
             type = type.container
           end
           types
         end
+      end
+
+      def promised_types(type)
+        @promised_types ||= {}
+        @promised_types[type.id] ||= type.type? ? types_named_in(type, :promised).grep(Entity) : []
       end
 
       # Reading a constant, field or property gives its value; anything else is itself.
@@ -839,7 +863,8 @@ module Codegraph
         return Value.new(:instance, value.entity, [], true) if name == "prototype"
 
         found = member(value.entity, name)
-        return as_value(found) if found
+        found = found ? as_value(implemented(value.entity, found)) : generated_accessor(value.entity, name)
+        return found if found
 
         beneath = @entities[language.join(value.entity.qname, name)] || @entities["#{value.entity.qname}##{name}"]
         return as_value(beneath) if beneath
@@ -856,7 +881,7 @@ module Codegraph
         return inside(value, name) if value.kind == :record
         return extension(value, name) unless value.entity
 
-        found = member(value.entity, name)
+        found = implemented(value.entity, member(value.entity, name))
         return as_value(found).tap { it.bound = bound_on(value, found.container) } if found
 
         generated_accessor(value.entity, name) || extension(value, name)
@@ -873,6 +898,22 @@ module Codegraph
 
         names = value.entity ? lineage(value.entity).map(&:name) + external_bases(value.entity) : [short(value.ref)]
         as_value(@extensions[name].find { |method| names.include?(extended(method)) } || @extensions[name].find { ANYTHING.match?(extended(it)) })
+      end
+
+      # Projects kept side by side can extend the same type under the same name: the one the file imports wins.
+      def closest_extension(found, name, file, owner)
+        return found unless found.entity && @extensions&.fetch(name, nil)&.include?(found.entity)
+
+        rivals = @extensions[name].select { extended(it) == extended(found.entity) }
+        return found if rivals.one?
+
+        import, target = imports_ready(file)[name]
+        named = import && imported(import, target)
+        return named if named&.entity && rivals.include?(named.entity)
+
+        visible = @stars[file].to_a + language.visible_modules(file, scope_of(file, owner))
+        rivals = rivals.select { visible.include?(module_of(it.file)) }.presence || rivals
+        rivals.include?(found.entity) ? found : as_value(rivals.first)
       end
 
       # `if (request is Fillable) request.toItem()`: the extension is on a subtype the code has checked for.

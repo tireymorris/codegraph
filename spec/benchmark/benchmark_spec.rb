@@ -28,6 +28,14 @@ RSpec.describe Codegraph::Benchmark do
     expect(answers([[1, 0, 4]]).score(graph)["exact_wrong"]).to eq 1
   end
 
+  it "scores a getter that Lombok writes by its field, a constructor by its class, and nothing no one wrote" do
+    graph = build_graph("Post.java" => "@Data\nclass Post {\n  private String title;\n}\nclass Page {\n  String show(Post post) {\n    return post.getTitle() + post.canEqual(new Post());\n  }\n}\n")
+    definitions = [["getTitle", 0, 1, true, true], ["canEqual", 0, 1, true, true], ["Post", 0, 2, true]]
+    said = Codegraph::Benchmark::CompilerAnswers.new("files" => ["Post.java"], "definitions" => definitions, "uses" => [[0, 0, 7], [1, 0, 7], [2, 0, 7]])
+
+    expect(said.score(graph)).to include("uses" => 2, "found" => 2, "exact_wrong" => 0)
+  end
+
   it "accepts an equal or better result" do
     expect(regressions).to be_empty
     expect(regressions(seconds: 5.9, nodes: { "method" => 11 }, compiler: { "uses" => 100, "found" => 100, "exact_wrong" => 0 }, routes: { "declared" => 5, "missed" => [] })).to be_empty

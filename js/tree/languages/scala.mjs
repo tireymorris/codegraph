@@ -37,10 +37,19 @@ const usesPlaceholder = (node) => /(^|[^\w])_([^\w]|$)/.test(node?.text ?? "");
 
 const params = (node) => node.childrenForFieldName("parameters").flatMap((list) => childrenOf(list, "parameter")).map((p) => ({ name: field(p, "name").text, type: type(field(p, "type")) }));
 
+// `self: Orders & Users =>` promises that whatever this is mixed into has them.
+function promised(node) {
+  if (node.type === "infix_type") return ["left", "right"].flatMap((side) => promised(field(node, side)));
+  if (node.type === "compound_type") return named(node).flatMap(promised);
+  return [type(node)].filter(Boolean);
+}
+
 const declareType = (kind) => (node, w) => {
   const extended = field(node, "extend");
   const supers = extended ? extended.childrenForFieldName("type") : [];
-  const index = w.def(node, kind, field(node, "name").text, { ...mods(node, w), bases: supers.map(type).filter(Boolean) });
+  const body = field(node, "body");
+  const selfTypes = body ? childrenOf(body, "self_type").flatMap((s) => named(s).slice(1).flatMap(promised)) : [];
+  const index = w.def(node, kind, field(node, "name").text, { ...mods(node, w), bases: supers.map(type).filter(Boolean), promised: selfTypes });
   w.within(index, () => {
     for (const list of node.childrenForFieldName("class_parameters"))
       for (const p of childrenOf(list, "class_parameter")) {
@@ -49,7 +58,7 @@ const declareType = (kind) => (node, w) => {
       }
     supers.forEach((s) => w.typeRef(type(s), s));
     if (extended) childrenOf(extended, "arguments").forEach((a) => w.visit(a));
-    w.visit(field(node, "body"));
+    w.visit(body);
   });
 };
 

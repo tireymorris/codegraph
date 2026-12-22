@@ -1,6 +1,6 @@
 {
   "bitwarden-android": {
-    "seconds": 18.8,
+    "seconds": 19.2,
     "nodes": {
       "class": 5468,
       "column": 47,
@@ -26,7 +26,7 @@
       "alias_of": 2,
       "backed_by": 9,
       "calls exact": 77680,
-      "calls inferred": 5350,
+      "calls inferred": 5352,
       "calls_unresolved": 124,
       "contains": 30989,
       "exports": 42,
@@ -37,16 +37,16 @@
       "instantiates exact": 3,
       "maps_to_column": 47,
       "overrides": 1029,
-      "references": 180620
+      "references": 180623
     },
-    "digest": "b23ff71f",
+    "digest": "ecbfe096",
     "tools": {
       "calls": 1633,
       "problems": []
     }
   },
   "clean-architecture": {
-    "seconds": 1.3,
+    "seconds": 1.2,
     "nodes": {
       "class": 374,
       "column": 32,
@@ -67,8 +67,8 @@
     },
     "links": {
       "association": 6,
-      "backed_by": 9,
-      "calls exact": 328,
+      "backed_by": 10,
+      "calls exact": 341,
       "calls inferred": 111,
       "calls_unresolved": 74,
       "contains": 1375,
@@ -77,12 +77,17 @@
       "imports": 372,
       "inherits": 246,
       "instantiates": 247,
-      "maps_to_column": 32,
+      "maps_to_column": 33,
       "overrides": 25,
-      "references": 2429,
+      "references": 2436,
       "routes_to": 24
     },
-    "digest": "c83af847",
+    "digest": "7b14a3d8",
+    "compiler": {
+      "uses": 335,
+      "found": 331,
+      "exact_wrong": 0
+    },
     "routes": {
       "declared": 24,
       "missed": []
@@ -137,7 +142,7 @@
     }
   },
   "curl": {
-    "seconds": 7.4,
+    "seconds": 7.6,
     "nodes": {
       "class": 1109,
       "constant": 5639,
@@ -165,7 +170,7 @@
     }
   },
   "dispatch": {
-    "seconds": 9.4,
+    "seconds": 9.5,
     "nodes": {
       "asset": 9,
       "class": 967,
@@ -332,7 +337,7 @@
     }
   },
   "firefly-iii": {
-    "seconds": 7.6,
+    "seconds": 7.7,
     "nodes": {
       "asset": 1,
       "class": 1223,
@@ -388,6 +393,99 @@
     },
     "tools": {
       "calls": 1708,
+      "problems": []
+    }
+  },
+  "gitbucket": {
+    "seconds": 3.4,
+    "nodes": {
+      "class": 525,
+      "column": 196,
+      "external": 766,
+      "field": 2945,
+      "file": 279,
+      "function": 80,
+      "interface": 142,
+      "js_function": 42,
+      "js_module": 4,
+      "js_variable": 77,
+      "method": 1371,
+      "name": 90,
+      "package": 7,
+      "route": 307,
+      "table": 35,
+      "view": 141
+    },
+    "links": {
+      "backed_by": 35,
+      "calls exact": 8429,
+      "calls inferred": 83,
+      "calls_unresolved": 452,
+      "contains": 5194,
+      "implemented_by": 494,
+      "imports": 1514,
+      "inherits": 720,
+      "instantiates": 1689,
+      "maps_to_column": 196,
+      "overrides": 59,
+      "references": 13339,
+      "renders": 131,
+      "routes_to": 57
+    },
+    "digest": "8c90dea1",
+    "routes": {
+      "declared": 352,
+      "missed": [
+        "src/main/scala/gitbucket/core/controller/AccountController.scala:562 ajaxPost(\"/:userName/_hooks/test\")(managersOnly {",
+        "src/main/scala/gitbucket/core/controller/IssuesController.scala:178 ajaxPost(\"/:owner/:repository/issues/edit_title/:id\", issueTitleEditForm)(readableUsersOnlyWithForm ",
+        "src/main/scala/gitbucket/core/controller/IssuesController.scala:203 ajaxPost(\"/:owner/:repository/issues/edit/:id\", issueEditForm)(readableUsersOnlyWithForm { (content,",
+        "src/main/scala/gitbucket/core/controller/IssuesController.scala:250 ajaxPost(\"/:owner/:repository/issue_comments/edit/:id\", commentForm)(readableUsersOnlyWithForm { (fo",
+        "src/main/scala/gitbucket/core/controller/IssuesController.scala:261 ajaxPost(\"/:owner/:repository/issue_comments/delete/:id\")(readableUsersOnly { repository =>",
+        "src/main/scala/gitbucket/core/controller/IssuesController.scala:271 ajaxGet(\"/:owner/:repository/issues/_data/:id\")(readableUsersOnly { repository =>",
+        "src/main/scala/gitbucket/core/controller/IssuesController.scala:305 ajaxGet(\"/:owner/:repository/issue_comments/_data/:id\")(readableUsersOnly { repository =>",
+        "src/main/scala/gitbucket/core/controller/IssuesController.scala:338 ajaxPost(\"/:owner/:repository/issues/new/label\")(writableUsersOnly { repository =>",
+        "src/main/scala/gitbucket/core/controller/IssuesController.scala:344 ajaxPost(\"/:owner/:repository/issues/:id/label/new\")(writableUsersOnly { repository =>",
+        "src/main/scala/gitbucket/core/controller/IssuesController.scala:350 ajaxPost(\"/:owner/:repository/issues/:id/label/delete\")(writableUsersOnly { repository =>",
+        "src/main/scala/gitbucket/core/controller/IssuesController.scala:356 ajaxPost(\"/:owner/:repository/issues/:id/assignee/new\")(writableUsersOnly { repository =>",
+        "src/main/scala/gitbucket/core/controller/IssuesController.scala:362 ajaxPost(\"/:owner/:repository/issues/:id/assignee/delete\")(writableUsersOnly { repository =>",
+        "src/main/scala/gitbucket/core/controller/IssuesController.scala:368 ajaxPost(\"/:owner/:repository/issues/:id/milestone\")(writableUsersOnly { repository =>",
+        "src/main/scala/gitbucket/core/controller/IssuesController.scala:385 ajaxPost(\"/:owner/:repository/issues/:id/priority\")(writableUsersOnly { repository =>",
+        "src/main/scala/gitbucket/core/controller/IssuesController.scala:391 ajaxPost(\"/:owner/:repository/issues/customfield_validation/:fieldId\")(writableUsersOnly { repositor",
+        "src/main/scala/gitbucket/core/controller/IssuesController.scala:403 ajaxPost(\"/:owner/:repository/issues/:id/customfield/:fieldId\")(writableUsersOnly { repository =>",
+        "src/main/scala/gitbucket/core/controller/IssuesController.scala:502 ajaxGet(\"/:owner/:repository/_issue/proposals\")(writableUsersOnly { repository =>",
+        "src/main/scala/gitbucket/core/controller/LabelsController.scala:49 ajaxGet(\"/:owner/:repository/issues/labels/new\")(writableUsersOnly { repository =>",
+        "src/main/scala/gitbucket/core/controller/LabelsController.scala:53 ajaxPost(\"/:owner/:repository/issues/labels/new\", labelForm)(writableUsersOnlyWithForm { (form, repo",
+        "src/main/scala/gitbucket/core/controller/LabelsController.scala:64 ajaxGet(\"/:owner/:repository/issues/labels/:labelId/edit\")(writableUsersOnly { repository =>",
+        "src/main/scala/gitbucket/core/controller/LabelsController.scala:70 ajaxPost(\"/:owner/:repository/issues/labels/:labelId/edit\", labelForm)(writableUsersOnlyWithForm {",
+        "src/main/scala/gitbucket/core/controller/LabelsController.scala:82 ajaxPost(\"/:owner/:repository/issues/labels/:labelId/delete\")(writableUsersOnly { repository =>",
+        "src/main/scala/gitbucket/core/controller/PrioritiesController.scala:50 ajaxGet(\"/:owner/:repository/issues/priorities/new\")(writableUsersOnly { repository =>",
+        "src/main/scala/gitbucket/core/controller/PrioritiesController.scala:54 ajaxPost(\"/:owner/:repository/issues/priorities/new\", priorityForm)(writableUsersOnlyWithForm { (for",
+        "src/main/scala/gitbucket/core/controller/PrioritiesController.scala:65 ajaxGet(\"/:owner/:repository/issues/priorities/:priorityId/edit\")(writableUsersOnly { repository =>",
+        "src/main/scala/gitbucket/core/controller/PrioritiesController.scala:71 ajaxPost(\"/:owner/:repository/issues/priorities/:priorityId/edit\", priorityForm)(writableUsersOnlyWi",
+        "src/main/scala/gitbucket/core/controller/PrioritiesController.scala:89 ajaxPost(\"/:owner/:repository/issues/priorities/reorder\")(writableUsersOnly { repository =>",
+        "src/main/scala/gitbucket/core/controller/PrioritiesController.scala:103 ajaxPost(\"/:owner/:repository/issues/priorities/default\")(writableUsersOnly { repository =>",
+        "src/main/scala/gitbucket/core/controller/PrioritiesController.scala:108 ajaxPost(\"/:owner/:repository/issues/priorities/:priorityId/delete\")(writableUsersOnly { repository ",
+        "src/main/scala/gitbucket/core/controller/PullRequestsController.scala:210 ajaxGet(\"/:owner/:repository/pull/:id/mergeguide\")(referrersOnly { repository =>",
+        "src/main/scala/gitbucket/core/controller/PullRequestsController.scala:561 ajaxGet(\"/:owner/:repository/diff/:id\")(referrersOnly { repository =>",
+        "src/main/scala/gitbucket/core/controller/PullRequestsController.scala:577 ajaxGet(\"/:owner/:repository/diff/*...*\")(referrersOnly { forkedRepository =>",
+        "src/main/scala/gitbucket/core/controller/PullRequestsController.scala:609 ajaxGet(\"/:owner/:repository/compare/*...*/mergecheck\")(readableUsersOnly { forkedRepository =>",
+        "src/main/scala/gitbucket/core/controller/PullRequestsController.scala:708 ajaxGet(\"/:owner/:repository/pulls/proposals\")(readableUsersOnly { repository =>",
+        "src/main/scala/gitbucket/core/controller/RepositorySettingsController.scala:281 ajaxPost(\"/:owner/:repository/settings/hooks/test\")(ownerOnly { repository =>",
+        "src/main/scala/gitbucket/core/controller/RepositorySettingsController.scala:519 ajaxGet(\"/:owner/:repository/settings/issues/fields/:fieldId/edit\")(ownerOnly { repository =>",
+        "src/main/scala/gitbucket/core/controller/RepositorySettingsController.scala:526 ajaxPost(\"/:owner/:repository/settings/issues/fields/:fieldId/edit\", customFieldForm)(ownerOnlyWithF",
+        "src/main/scala/gitbucket/core/controller/RepositorySettingsController.scala:542 ajaxPost(\"/:owner/:repository/settings/issues/fields/:fieldId/delete\")(ownerOnly { repository =>",
+        "src/main/scala/gitbucket/core/controller/RepositoryViewerController.scala:206 ajaxGet(\"/:owner/:repository/creating\") {",
+        "src/main/scala/gitbucket/core/controller/RepositoryViewerController.scala:731 ajaxGet(\"/:owner/:repository/get-blame/*\")(referrersOnly { repository =>",
+        "src/main/scala/gitbucket/core/controller/RepositoryViewerController.scala:844 ajaxGet(\"/:owner/:repository/commit/:id/comment/_form\")(readableUsersOnly { repository =>",
+        "src/main/scala/gitbucket/core/controller/RepositoryViewerController.scala:862 ajaxPost(\"/:owner/:repository/commit/:id/comment/_data/new\", commentForm)(readableUsersOnlyWithForm ",
+        "src/main/scala/gitbucket/core/controller/RepositoryViewerController.scala:884 ajaxGet(\"/:owner/:repository/commit_comments/_data/:id\")(readableUsersOnly { repository =>",
+        "src/main/scala/gitbucket/core/controller/RepositoryViewerController.scala:917 ajaxPost(\"/:owner/:repository/commit_comments/edit/:id\", commentForm)(readableUsersOnlyWithForm {",
+        "src/main/scala/gitbucket/core/controller/RepositoryViewerController.scala:929 ajaxPost(\"/:owner/:repository/commit_comments/delete/:id\")(readableUsersOnly { repository =>",
+        "src/main/scala/gitbucket/core/controller/RepositoryViewerController.scala:1119 ajaxGet(\"/:owner/:repository/tree-list/:tree\")(referrersOnly { repository =>"
+      ]
+    },
+    "tools": {
+      "calls": 1386,
       "problems": []
     }
   },
@@ -449,13 +547,13 @@
     }
   },
   "halo": {
-    "seconds": 26.9,
+    "seconds": 27.2,
     "nodes": {
       "asset": 23,
       "class": 1878,
       "column": 3,
       "enum": 57,
-      "external": 1931,
+      "external": 1926,
       "field": 5054,
       "file": 1517,
       "i18n_key": 1692,
@@ -479,8 +577,8 @@
     },
     "links": {
       "backed_by": 1,
-      "calls exact": 67255,
-      "calls inferred": 3570,
+      "calls exact": 65851,
+      "calls inferred": 3580,
       "calls_unresolved": 15262,
       "contains": 33014,
       "dispatches": 42,
@@ -494,12 +592,17 @@
       "listens": 1393,
       "maps_to_column": 3,
       "overrides": 1037,
-      "references": 113856,
+      "references": 116204,
       "renders": 3339,
       "routes_to": 239,
       "translates": 2896
     },
-    "digest": "5f06015f",
+    "digest": "cc82f39f",
+    "compiler": {
+      "uses": 14956,
+      "found": 12926,
+      "exact_wrong": 15
+    },
     "routes": {
       "declared": 214,
       "missed": []
@@ -562,7 +665,7 @@
     }
   },
   "immich": {
-    "seconds": 35.5,
+    "seconds": 35.1,
     "nodes": {
       "asset": 153,
       "class": 1523,
@@ -626,7 +729,7 @@
     }
   },
   "jekyll": {
-    "seconds": 0.9,
+    "seconds": 0.8,
     "nodes": {
       "class": 179,
       "constant": 79,
@@ -667,7 +770,7 @@
     }
   },
   "lemmy": {
-    "seconds": 3.8,
+    "seconds": 3.9,
     "nodes": {
       "class": 831,
       "column": 2,
@@ -720,8 +823,38 @@
       "problems": []
     }
   },
+  "leveldb": {
+    "seconds": 1.0,
+    "nodes": {
+      "class": 205,
+      "constant": 201,
+      "enum": 16,
+      "external": 4,
+      "field": 635,
+      "file": 133,
+      "function": 372,
+      "interface": 11,
+      "method": 1427
+    },
+    "links": {
+      "calls exact": 5734,
+      "calls inferred": 322,
+      "contains": 2136,
+      "implemented_by": 281,
+      "imports": 540,
+      "inherits": 88,
+      "instantiates": 665,
+      "overrides": 284,
+      "references": 7620
+    },
+    "digest": "4b3dcb98",
+    "tools": {
+      "calls": 776,
+      "problems": []
+    }
+  },
   "listmonk": {
-    "seconds": 2.3,
+    "seconds": 2.4,
     "nodes": {
       "class": 204,
       "constant": 301,
@@ -777,7 +910,7 @@
     }
   },
   "lobsters": {
-    "seconds": 1.3,
+    "seconds": 1.4,
     "nodes": {
       "class": 150,
       "column": 347,
@@ -844,8 +977,30 @@
       "problems": []
     }
   },
+  "luarocks": {
+    "seconds": 0.9,
+    "nodes": {
+      "class": 10,
+      "constant": 125,
+      "external": 38,
+      "field": 17,
+      "file": 167,
+      "function": 972
+    },
+    "links": {
+      "calls exact": 3850,
+      "contains": 17,
+      "imports": 568,
+      "references": 821
+    },
+    "digest": "eef702aa",
+    "tools": {
+      "calls": 532,
+      "problems": []
+    }
+  },
   "mastodon": {
-    "seconds": 16.7,
+    "seconds": 16.3,
     "nodes": {
       "asset": 208,
       "class": 1394,
@@ -917,7 +1072,7 @@
     }
   },
   "memos": {
-    "seconds": 25.4,
+    "seconds": 24.8,
     "nodes": {
       "asset": 14,
       "class": 821,
@@ -971,7 +1126,7 @@
     }
   },
   "nest": {
-    "seconds": 22.9,
+    "seconds": 22.8,
     "nodes": {
       "asset": 2,
       "column": 35,
@@ -1025,7 +1180,7 @@
     }
   },
   "penny-bot": {
-    "seconds": 5.5,
+    "seconds": 5.6,
     "nodes": {
       "class": 443,
       "constant": 25,
@@ -1055,7 +1210,7 @@
     }
   },
   "plausible": {
-    "seconds": 9.3,
+    "seconds": 9.6,
     "nodes": {
       "asset": 12,
       "class": 1453,

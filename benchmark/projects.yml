@@ -84,3 +84,13 @@ curl:
 bitwarden-android:
   url: https://github.com/bitwarden/android
   commit: a75141960e845f9bd49fe5f983ad80f24c043626
+gitbucket:
+  url: https://github.com/gitbucket/gitbucket
+  commit: 4053d8eb0b77d662ce40516fd820f7c161ed018f
+  routes: { pattern: '^\s*(get|post|put|delete|patch|ajaxGet|ajaxPost)\("', files: [.scala] }
+luarocks:
+  url: https://github.com/luarocks/luarocks
+  commit: 85bfe36c812465b2f377877939d884a4db829a25
+leveldb:
+  url: https://github.com/google/leveldb
+  commit: 29465588d3dfdc80fba5e198037582b8fdb5dd60

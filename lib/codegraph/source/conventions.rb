@@ -45,6 +45,7 @@ module Codegraph
         return true if node[:kind] == :external || node[:props][:override] || node[:props][:named_in_template]
         return true if %w[main Main __main__].include?(name) || METHODS.fetch(node[:lang], []).include?(name)
         return true if node[:lang] == :python && name.match?(/\A(__\w+__|validate_\w+|clean_\w+|visit_\w+|test_?\w*)\z/)
+        return true if node[:lang] == :cpp && name.end_with?("_Test")
         return true if node[:locations].any? && node[:locations].all? { it[:file].to_s.match?(Framework::TEST_FILE) || it[:file].to_s.match?(RUN_BY_FRAMEWORK) }
         return true if Array(node[:props][:decorators]).any? { !it.match?(PASSIVE_DECORATORS) }
 
