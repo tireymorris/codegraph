@@ -86,7 +86,7 @@ module Codegraph
 
           @graph.add_node(id, kind: :constant, name: const[:qname], lang: :ruby, file: const[:file], line: const[:line], value: const[:literal].is_a?(Symbol) ? nil : const[:literal])
           owner = const[:qname].rpartition("::").first
-          @graph.add_edge("rb:#{owner}", id, :contains) unless owner.empty?
+          @graph.add_edge(ensure_const_node(owner), id, :contains) unless owner.empty?
         end
       end
 
@@ -603,12 +603,12 @@ module Codegraph
         @pending_strings.each do |string|
           pending_targets(string).each do |target|
             type = target.start_with?("js:") ? :mounts : :renders
+            if type == :mounts && !target.match?(/\.([cm]?[jt]sx?|vue|svelte|astro)\z/)
+              target = target.sub("js:", "asset:")
+              @graph.add_node(target, kind: :asset, name: File.basename(target), lang: :js, file: target.delete_prefix("asset:"), line: 1)
+            end
             next if @graph.out_edges(string[:from], type:).any? { it[:to] == target && it[:line] == string[:line] }
 
-            if type == :mounts && target.match?(/\.(css|s[ac]ss|less|styl)\z/)
-              target = target.sub("js:", "asset:")
-              @graph.add_node(target, kind: :asset, name: File.basename(target), lang: :js)
-            end
             path = target.delete_prefix("view:")
             @graph.add_node(target, kind: :view, name: @views.logical_path(path), lang: :erb, file: path, line: 1) if type == :renders && !@graph.node?(target)
             @graph.add_edge(string[:from], target, type, file: string[:file], line: string[:line])

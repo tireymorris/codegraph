@@ -53,6 +53,23 @@ The other languages were checked by reading random samples from real projects, n
 
 Routes were compared with a plain text count of route declarations in 21 real apps, among them Gitea, Zulip, Polar, Jellyfin, BookStack, Vaultwarden, Plausible and GitBucket: 5,333 of 5,369 were found (99.3%). Some of the rest only set a prefix; the real misses are mostly Scala that the parser can't read and Ktor paths built at runtime.
 
+## Checking for regressions
+
+`bin/benchmark` indexes public projects, each held at one commit, and compares the results with `benchmark/baseline.json`:
+
+```
+bin/benchmark                 # the 6 quick projects, a few seconds
+bin/benchmark --full          # all 22, about a minute
+bin/benchmark nest umami      # only these
+bin/benchmark --full --update # accept the results as the new baseline
+```
+
+It fails when items, links or routes disappear, when fewer of the uses a compiler knows are found, when an `exact` link is wrong, when a tool crashes or tools disagree, or when indexing takes over 1.5 times as long (only a warning when `CI` is set). Links guessed from a name alone may go. The first run downloads the projects into `tmp/benchmark`, about 800 MB for the full set; nothing in them is run.
+
+After `--update`, that machine can also name each item and link that went missing later. Elsewhere only the counts are compared. Times are from the machine that made the baseline, so run `--update` on the old code first if yours is slower.
+
+What the compilers say is stored in `benchmark/compiler`. To add a project, list it in `benchmark/projects.yml`, make a SCIP index of the same commit, and run `bin/benchmark --compiler index.scip NAME`.
+
 ## Optional: a compiler's index
 
 Any `*.scip` file at the root, or up to two folders down, is read as well, and settles calls that types in the code don't reveal. Make one with [scip-typescript, scip-python, scip-go, rust-analyzer and others](https://github.com/scip-code/scip#tools-using-scip). Uses on lines that have changed since are ignored.

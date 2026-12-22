@@ -1,0 +1,1157 @@
+{
+  "bitwarden-android": {
+    "seconds": 18.0,
+    "nodes": {
+      "class": 5468,
+      "column": 47,
+      "constant": 2135,
+      "enum": 129,
+      "external": 4847,
+      "field": 12157,
+      "file": 2718,
+      "function": 2153,
+      "interface": 292,
+      "js_function": 41,
+      "js_module": 19,
+      "js_type": 9,
+      "js_variable": 130,
+      "method": 15049,
+      "module": 1,
+      "name": 21,
+      "package": 10,
+      "package_export": 21,
+      "table": 9
+    },
+    "links": {
+      "alias_of": 2,
+      "backed_by": 9,
+      "calls exact": 77564,
+      "calls inferred": 5303,
+      "calls_unresolved": 124,
+      "contains": 30987,
+      "exports": 42,
+      "implemented_by": 1020,
+      "imports": 28259,
+      "inherits": 4292,
+      "instantiates": 16807,
+      "instantiates exact": 3,
+      "maps_to_column": 47,
+      "overrides": 1029,
+      "references": 180518
+    },
+    "digest": "8b733533",
+    "tools": {
+      "calls": 1633,
+      "problems": []
+    }
+  },
+  "clean-architecture": {
+    "seconds": 1.3,
+    "nodes": {
+      "class": 374,
+      "column": 32,
+      "enum": 2,
+      "external": 40,
+      "field": 539,
+      "file": 369,
+      "function": 4,
+      "interface": 13,
+      "js_function": 14,
+      "js_module": 2,
+      "js_variable": 21,
+      "method": 539,
+      "name": 33,
+      "package": 57,
+      "route": 19,
+      "table": 9
+    },
+    "links": {
+      "association": 6,
+      "backed_by": 9,
+      "calls exact": 328,
+      "calls inferred": 111,
+      "calls_unresolved": 74,
+      "contains": 1375,
+      "dispatches": 25,
+      "implemented_by": 25,
+      "imports": 372,
+      "inherits": 246,
+      "instantiates": 247,
+      "maps_to_column": 32,
+      "overrides": 25,
+      "references": 2429,
+      "routes_to": 24
+    },
+    "digest": "c83af847",
+    "routes": {
+      "declared": 24,
+      "missed": []
+    },
+    "tools": {
+      "calls": 1251,
+      "problems": []
+    }
+  },
+  "codegraph": {
+    "seconds": 1.4,
+    "nodes": {
+      "class": 77,
+      "constant": 189,
+      "external": 102,
+      "file": 80,
+      "js_class": 6,
+      "js_function": 728,
+      "js_module": 21,
+      "js_variable": 350,
+      "method": 1290,
+      "module": 11,
+      "name": 46,
+      "package": 5,
+      "package_export": 6,
+      "spec": 17
+    },
+    "links": {
+      "calls exact": 4866,
+      "calls heuristic": 1848,
+      "calls inferred": 195,
+      "calls_unresolved": 954,
+      "contains": 2639,
+      "dispatches heuristic": 24,
+      "exports": 40,
+      "imports": 29,
+      "includes": 5,
+      "inherits": 36,
+      "instantiates": 9,
+      "instantiates exact": 223,
+      "instantiates heuristic": 1,
+      "instantiates inferred": 2,
+      "overrides": 71,
+      "references": 2155,
+      "super": 18,
+      "tests": 4
+    },
+    "digest": "da67c43d",
+    "tools": {
+      "calls": 1160,
+      "problems": []
+    }
+  },
+  "curl": {
+    "seconds": 7.5,
+    "nodes": {
+      "class": 1109,
+      "constant": 5639,
+      "enum": 31,
+      "external": 219,
+      "field": 4151,
+      "file": 1185,
+      "function": 6460,
+      "method": 969
+    },
+    "links": {
+      "calls exact": 42217,
+      "calls inferred": 665,
+      "contains": 5285,
+      "imports": 3689,
+      "inherits": 13,
+      "instantiates": 1877,
+      "overrides": 18,
+      "references": 101020
+    },
+    "digest": "4523bbab",
+    "tools": {
+      "calls": 724,
+      "problems": []
+    }
+  },
+  "dispatch": {
+    "seconds": 9.3,
+    "nodes": {
+      "asset": 9,
+      "class": 967,
+      "column": 81,
+      "constant": 1241,
+      "external": 640,
+      "field": 3674,
+      "file": 651,
+      "function": 2476,
+      "js_class": 6,
+      "js_function": 4396,
+      "js_module": 588,
+      "js_type": 13,
+      "js_variable": 6503,
+      "method": 564,
+      "name": 152,
+      "package": 52,
+      "package_export": 119,
+      "route": 371,
+      "table": 17,
+      "vue_component": 428,
+      "vue_event": 28,
+      "vue_tag": 95,
+      "vuex_action": 491,
+      "vuex_getter": 65,
+      "vuex_module": 54,
+      "vuex_mutation": 504,
+      "vuex_state": 218
+    },
+    "links": {
+      "alias_of": 1967,
+      "association": 23,
+      "backed_by": 38,
+      "calls exact": 15118,
+      "calls inferred": 6,
+      "calls_unresolved": 647,
+      "commits": 1173,
+      "contains": 17120,
+      "dispatches": 785,
+      "emits": 186,
+      "exports": 557,
+      "implemented_by": 935,
+      "imports": 10152,
+      "includes": 1,
+      "inherits": 1006,
+      "instantiates": 841,
+      "listens": 1821,
+      "maps_getter": 249,
+      "maps_to_column": 125,
+      "overrides": 126,
+      "references": 33843,
+      "renders": 6769,
+      "routes_to": 372
+    },
+    "digest": "297fbc50",
+    "compiler": {
+      "uses": 4971,
+      "found": 4890,
+      "exact_wrong": 0
+    },
+    "routes": {
+      "declared": 290,
+      "missed": []
+    },
+    "tools": {
+      "calls": 2391,
+      "problems": []
+    }
+  },
+  "django-oscar": {
+    "seconds": 3.2,
+    "nodes": {
+      "class": 1765,
+      "column": 481,
+      "constant": 1152,
+      "external": 832,
+      "field": 4470,
+      "file": 753,
+      "function": 310,
+      "js_function": 18,
+      "js_module": 9,
+      "js_variable": 16,
+      "method": 4401,
+      "name": 97,
+      "route": 145,
+      "table": 73,
+      "view": 246
+    },
+    "links": {
+      "association": 99,
+      "backed_by": 73,
+      "calls exact": 11928,
+      "calls inferred": 388,
+      "calls_unresolved": 400,
+      "contains": 9630,
+      "dispatches": 2,
+      "exports": 2,
+      "imports": 2524,
+      "inherits": 1701,
+      "instantiates": 1390,
+      "maps_to_column": 481,
+      "overrides": 244,
+      "references": 16996,
+      "renders": 522,
+      "routes_to": 174,
+      "uses_route": 374
+    },
+    "digest": "898b371d",
+    "compiler": {
+      "uses": 3346,
+      "found": 3335,
+      "exact_wrong": 0
+    },
+    "routes": {
+      "declared": 196,
+      "missed": [
+        "sandbox/urls.py:33 path('', include(apps.get_app_config('oscar').urls[0])),",
+        "src/oscar/apps/catalogue/apps.py:64 re_path("
+      ]
+    },
+    "tools": {
+      "calls": 1353,
+      "problems": []
+    }
+  },
+  "express-realworld": {
+    "seconds": 0.5,
+    "nodes": {
+      "column": 23,
+      "external": 1,
+      "js_class": 1,
+      "js_function": 35,
+      "js_module": 39,
+      "js_type": 10,
+      "js_variable": 93,
+      "name": 22,
+      "package": 11,
+      "package_export": 20,
+      "route": 20,
+      "table": 4,
+      "url": 1
+    },
+    "links": {
+      "association": 12,
+      "calls exact": 142,
+      "calls_unresolved": 106,
+      "contains": 182,
+      "exports": 44,
+      "fetches": 1,
+      "imports": 70,
+      "inherits": 2,
+      "instantiates": 23,
+      "references": 329
+    },
+    "digest": "d649462a",
+    "compiler": {
+      "uses": 98,
+      "found": 98,
+      "exact_wrong": 0
+    },
+    "tools": {
+      "calls": 880,
+      "problems": []
+    }
+  },
+  "firefly-iii": {
+    "seconds": 7.6,
+    "nodes": {
+      "asset": 1,
+      "class": 1223,
+      "enum": 12,
+      "external": 540,
+      "field": 1783,
+      "file": 1754,
+      "function": 34,
+      "interface": 55,
+      "js_class": 37,
+      "js_function": 812,
+      "js_module": 233,
+      "js_variable": 639,
+      "method": 6038,
+      "name": 340,
+      "package": 27,
+      "package_export": 86,
+      "route": 641,
+      "table": 51,
+      "url": 1,
+      "view": 346,
+      "vuex_action": 8
+    },
+    "links": {
+      "association": 185,
+      "backed_by": 51,
+      "calls exact": 17442,
+      "calls inferred": 2005,
+      "calls_unresolved": 3133,
+      "contains": 9395,
+      "dispatches": 199,
+      "exports": 242,
+      "fetches": 1,
+      "implemented_by": 990,
+      "imports": 12285,
+      "inherits": 1825,
+      "instantiates": 1586,
+      "overrides": 1060,
+      "references": 34914,
+      "renders": 600,
+      "routes_to": 642
+    },
+    "digest": "389264d1",
+    "routes": {
+      "declared": 644,
+      "missed": [
+        "routes/web.php:35 Route::get('/authorize', ['uses' => 'AuthorizationController@authorize', 'as' => 'authorizations.aut",
+        "routes/web.php:36 Route::post('/token/refresh', ['uses' => 'TransientTokenController@refresh', 'as' => 'token.refresh'",
+        "routes/web.php:37 Route::post('/authorize', ['uses' => 'ApproveAuthorizationController@approve', 'as' => 'authorizatio",
+        "routes/web.php:38 Route::delete('/authorize', ['uses' => 'DenyAuthorizationController@deny', 'as' => 'authorizations.d"
+      ]
+    },
+    "tools": {
+      "calls": 1707,
+      "problems": []
+    }
+  },
+  "gotify": {
+    "seconds": 1.5,
+    "nodes": {
+      "class": 132,
+      "column": 42,
+      "constant": 126,
+      "external": 437,
+      "field": 437,
+      "file": 144,
+      "function": 332,
+      "interface": 15,
+      "js_class": 10,
+      "js_function": 203,
+      "js_module": 76,
+      "js_type": 59,
+      "js_variable": 379,
+      "method": 696,
+      "name": 102,
+      "package": 59,
+      "package_export": 94,
+      "route": 57,
+      "table": 5,
+      "view": 2
+    },
+    "links": {
+      "association": 4,
+      "backed_by": 5,
+      "calls exact": 5578,
+      "calls inferred": 1075,
+      "calls_unresolved": 484,
+      "contains": 2050,
+      "exports": 100,
+      "implemented_by": 111,
+      "imports": 735,
+      "inherits": 27,
+      "inherits inferred": 45,
+      "instantiates": 519,
+      "maps_to_column": 42,
+      "overrides": 112,
+      "references": 10697,
+      "routes_to": 55
+    },
+    "digest": "d8e8abe6",
+    "compiler": {
+      "uses": 3242,
+      "found": 3237,
+      "exact_wrong": 0
+    },
+    "routes": {
+      "declared": 48,
+      "missed": []
+    },
+    "tools": {
+      "calls": 1697,
+      "problems": []
+    }
+  },
+  "halo": {
+    "seconds": 26.6,
+    "nodes": {
+      "asset": 23,
+      "class": 1878,
+      "column": 3,
+      "enum": 57,
+      "external": 1931,
+      "field": 5054,
+      "file": 1517,
+      "i18n_key": 1555,
+      "interface": 212,
+      "js_class": 130,
+      "js_function": 3586,
+      "js_module": 1617,
+      "js_type": 1410,
+      "js_variable": 12300,
+      "method": 8479,
+      "name": 1030,
+      "package": 166,
+      "package_export": 492,
+      "route": 220,
+      "table": 1,
+      "url": 5,
+      "view": 28,
+      "vue_component": 462,
+      "vue_event": 108,
+      "vue_tag": 23
+    },
+    "links": {
+      "backed_by": 1,
+      "calls exact": 67166,
+      "calls inferred": 3569,
+      "calls_unresolved": 15262,
+      "contains": 33012,
+      "dispatches": 42,
+      "emits": 651,
+      "exports": 2958,
+      "fetches": 9,
+      "implemented_by": 916,
+      "imports": 18154,
+      "inherits": 1071,
+      "instantiates": 4442,
+      "listens": 1065,
+      "maps_to_column": 3,
+      "overrides": 1037,
+      "references": 112889,
+      "renders": 2702,
+      "routes_to": 239,
+      "translates": 2542
+    },
+    "digest": "3059b3f0",
+    "routes": {
+      "declared": 214,
+      "missed": []
+    },
+    "tools": {
+      "calls": 2047,
+      "problems": []
+    }
+  },
+  "healthchecks": {
+    "seconds": 2.3,
+    "nodes": {
+      "class": 659,
+      "column": 130,
+      "constant": 278,
+      "external": 530,
+      "field": 1404,
+      "file": 579,
+      "function": 354,
+      "js_class": 1,
+      "js_function": 64,
+      "js_module": 35,
+      "js_variable": 143,
+      "method": 2447,
+      "name": 72,
+      "route": 178,
+      "table": 12,
+      "view": 198
+    },
+    "links": {
+      "association": 8,
+      "backed_by": 12,
+      "calls exact": 5835,
+      "calls inferred": 511,
+      "calls_unresolved": 832,
+      "contains": 4232,
+      "imports": 1941,
+      "inherits": 627,
+      "instantiates": 707,
+      "maps_to_column": 130,
+      "overrides": 203,
+      "references": 18460,
+      "renders": 259,
+      "routes_to": 179,
+      "uses_route": 230
+    },
+    "digest": "e3bc38cb",
+    "compiler": {
+      "uses": 2795,
+      "found": 2780,
+      "exact_wrong": 0
+    },
+    "routes": {
+      "declared": 149,
+      "missed": []
+    },
+    "tools": {
+      "calls": 1368,
+      "problems": []
+    }
+  },
+  "immich": {
+    "seconds": 35.9,
+    "nodes": {
+      "asset": 153,
+      "class": 1523,
+      "column": 471,
+      "constant": 448,
+      "enum": 108,
+      "external": 1424,
+      "field": 3776,
+      "file": 1004,
+      "function": 999,
+      "i18n_key": 378,
+      "interface": 4,
+      "js_class": 781,
+      "js_function": 6675,
+      "js_module": 1704,
+      "js_type": 1750,
+      "js_variable": 13228,
+      "method": 5051,
+      "name": 1848,
+      "package": 166,
+      "package_export": 735,
+      "route": 389,
+      "table": 72,
+      "url": 4,
+      "view": 2
+    },
+    "links": {
+      "association": 75,
+      "backed_by": 72,
+      "calls exact": 51221,
+      "calls inferred": 5319,
+      "calls_unresolved": 33384,
+      "contains": 32864,
+      "dispatches inferred": 116,
+      "exports": 3664,
+      "fetches": 6,
+      "implemented_by": 133,
+      "imports": 16885,
+      "inherits": 1717,
+      "instantiates": 4099,
+      "maps_to_column": 471,
+      "overrides": 324,
+      "references": 111481,
+      "resolves_to": 1,
+      "routes_to": 453,
+      "translates": 491
+    },
+    "digest": "b4cc0378",
+    "compiler": {
+      "uses": 20264,
+      "found": 20140,
+      "exact_wrong": 0
+    },
+    "routes": {
+      "declared": 331,
+      "missed": []
+    },
+    "tools": {
+      "calls": 1981,
+      "problems": []
+    }
+  },
+  "jekyll": {
+    "seconds": 0.9,
+    "nodes": {
+      "class": 179,
+      "constant": 79,
+      "external": 186,
+      "file": 167,
+      "js_function": 53,
+      "js_module": 3,
+      "js_variable": 38,
+      "method": 1322,
+      "module": 32,
+      "name": 45,
+      "view": 5
+    },
+    "links": {
+      "alias_of": 12,
+      "calls exact": 2294,
+      "calls heuristic": 631,
+      "calls inferred": 315,
+      "calls_unresolved": 78,
+      "contains": 1589,
+      "delegates_to": 4,
+      "dispatches heuristic": 82,
+      "extends": 13,
+      "includes": 16,
+      "inherits": 119,
+      "instantiates exact": 412,
+      "instantiates heuristic": 1,
+      "overrides": 19,
+      "references": 2437,
+      "references heuristic": 1,
+      "references inferred": 2,
+      "super": 3
+    },
+    "digest": "cf473662",
+    "tools": {
+      "calls": 881,
+      "problems": []
+    }
+  },
+  "lemmy": {
+    "seconds": 3.8,
+    "nodes": {
+      "class": 831,
+      "column": 2,
+      "constant": 122,
+      "enum": 74,
+      "external": 1796,
+      "field": 3647,
+      "file": 529,
+      "function": 1133,
+      "interface": 16,
+      "js_function": 96,
+      "js_module": 14,
+      "js_type": 1,
+      "js_variable": 519,
+      "method": 1016,
+      "name": 80,
+      "package": 6,
+      "package_export": 6,
+      "route": 242,
+      "table": 1
+    },
+    "links": {
+      "backed_by": 1,
+      "calls exact": 10299,
+      "calls inferred": 363,
+      "calls_unresolved": 807,
+      "contains": 5294,
+      "exports": 100,
+      "implemented_by": 170,
+      "imports": 12620,
+      "inherits": 241,
+      "instantiates": 1134,
+      "maps_to_column": 2,
+      "overrides": 170,
+      "references": 22543,
+      "routes_to": 241
+    },
+    "digest": "1552bbe4",
+    "compiler": {
+      "uses": 1668,
+      "found": 1658,
+      "exact_wrong": 0
+    },
+    "routes": {
+      "declared": 244,
+      "missed": []
+    },
+    "tools": {
+      "calls": 1446,
+      "problems": []
+    }
+  },
+  "listmonk": {
+    "seconds": 2.3,
+    "nodes": {
+      "class": 204,
+      "constant": 301,
+      "external": 551,
+      "field": 1287,
+      "file": 118,
+      "function": 321,
+      "i18n_key": 55,
+      "interface": 5,
+      "js_class": 13,
+      "js_function": 390,
+      "js_module": 125,
+      "js_type": 60,
+      "js_variable": 578,
+      "method": 582,
+      "name": 236,
+      "package": 59,
+      "package_export": 176,
+      "route": 138,
+      "url": 1
+    },
+    "links": {
+      "calls exact": 6090,
+      "calls inferred": 904,
+      "calls_unresolved": 2521,
+      "contains": 3157,
+      "exports": 179,
+      "fetches": 1,
+      "implemented_by": 35,
+      "imports": 604,
+      "inherits": 52,
+      "inherits inferred": 10,
+      "instantiates": 513,
+      "overrides": 35,
+      "references": 13641,
+      "resolves_to": 1,
+      "routes_to": 137,
+      "translates": 83
+    },
+    "digest": "eb7d9798",
+    "compiler": {
+      "uses": 2944,
+      "found": 2921,
+      "exact_wrong": 0
+    },
+    "routes": {
+      "declared": 136,
+      "missed": []
+    },
+    "tools": {
+      "calls": 1581,
+      "problems": []
+    }
+  },
+  "lobsters": {
+    "seconds": 1.3,
+    "nodes": {
+      "class": 150,
+      "column": 347,
+      "constant": 98,
+      "external": 195,
+      "factory": 18,
+      "file": 502,
+      "i18n_key": 11,
+      "js_class": 1,
+      "js_function": 36,
+      "js_module": 2,
+      "js_variable": 40,
+      "method": 2820,
+      "module": 32,
+      "name": 40,
+      "package": 5,
+      "route": 228,
+      "spec": 122,
+      "table": 43,
+      "url": 1,
+      "view": 135
+    },
+    "links": {
+      "alias_of": 1,
+      "association": 137,
+      "backed_by": 39,
+      "builds": 18,
+      "callback": 138,
+      "calls exact": 2652,
+      "calls heuristic": 1576,
+      "calls inferred": 2229,
+      "calls_unresolved": 46,
+      "contains": 3295,
+      "delegates_to": 1,
+      "dispatches exact": 35,
+      "dispatches heuristic": 35,
+      "exports": 11,
+      "extends": 6,
+      "fetches": 1,
+      "imports": 8,
+      "includes": 46,
+      "inherits": 136,
+      "instantiates": 1,
+      "instantiates exact": 358,
+      "instantiates heuristic": 1,
+      "instantiates inferred": 1,
+      "maps_to_column": 958,
+      "mounts": 2,
+      "prepends": 2,
+      "reads_column": 515,
+      "references": 3723,
+      "renders": 381,
+      "resolves_to": 1,
+      "routes_to": 203,
+      "tests": 54,
+      "uses_factory": 1099,
+      "uses_route": 341,
+      "writes_column": 454
+    },
+    "digest": "b5b35caf",
+    "tools": {
+      "calls": 1549,
+      "problems": []
+    }
+  },
+  "mastodon": {
+    "seconds": 16.9,
+    "nodes": {
+      "asset": 208,
+      "class": 1394,
+      "column": 1082,
+      "constant": 661,
+      "external": 598,
+      "file": 2816,
+      "i18n_key": 5368,
+      "js_class": 69,
+      "js_function": 2454,
+      "js_module": 887,
+      "js_type": 773,
+      "js_variable": 4022,
+      "method": 17143,
+      "module": 236,
+      "name": 323,
+      "package": 76,
+      "package_export": 317,
+      "route": 881,
+      "spec": 1144,
+      "table": 123,
+      "url": 6,
+      "view": 49
+    },
+    "links": {
+      "alias_of": 39,
+      "association": 373,
+      "backed_by": 155,
+      "callback": 897,
+      "calls exact": 22216,
+      "calls heuristic": 7607,
+      "calls inferred": 2316,
+      "calls_unresolved": 2468,
+      "contains": 26538,
+      "delegates_to": 101,
+      "dispatches exact": 380,
+      "dispatches heuristic": 699,
+      "exports": 2868,
+      "extends": 98,
+      "fetches": 8,
+      "imports": 6275,
+      "includes": 844,
+      "inherits": 1307,
+      "instantiates": 36,
+      "instantiates exact": 2564,
+      "instantiates heuristic": 13,
+      "instantiates inferred": 4,
+      "maps_to_column": 4353,
+      "mounts": 15,
+      "overrides": 417,
+      "reads_column": 1522,
+      "references": 34194,
+      "references heuristic": 13,
+      "references inferred": 117,
+      "renders": 56,
+      "resolves_to": 5,
+      "routes_to": 864,
+      "super": 34,
+      "tests": 716,
+      "translates": 1373,
+      "translates heuristic": 1800,
+      "uses_route": 1468,
+      "writes_column": 927
+    },
+    "digest": "8f178f98",
+    "tools": {
+      "calls": 1954,
+      "problems": []
+    }
+  },
+  "memos": {
+    "seconds": 25.1,
+    "nodes": {
+      "asset": 14,
+      "class": 821,
+      "constant": 1316,
+      "external": 1216,
+      "field": 3040,
+      "file": 601,
+      "function": 3108,
+      "i18n_key": 1223,
+      "interface": 101,
+      "js_class": 25,
+      "js_function": 2166,
+      "js_module": 753,
+      "js_type": 790,
+      "js_variable": 5304,
+      "method": 4773,
+      "name": 582,
+      "package": 104,
+      "package_export": 434,
+      "route": 11,
+      "url": 5,
+      "view": 1
+    },
+    "links": {
+      "calls exact": 64554,
+      "calls inferred": 3410,
+      "calls_unresolved": 9495,
+      "contains": 17083,
+      "exports": 2083,
+      "fetches": 6,
+      "implemented_by": 2582,
+      "imports": 5830,
+      "inherits": 308,
+      "inherits inferred": 351,
+      "instantiates": 8135,
+      "overrides": 2876,
+      "references": 99950,
+      "resolves_to": 2,
+      "routes_to": 8,
+      "translates": 1822
+    },
+    "digest": "cd25f843",
+    "compiler": {
+      "uses": 18519,
+      "found": 18382,
+      "exact_wrong": 0
+    },
+    "tools": {
+      "calls": 1760,
+      "problems": []
+    }
+  },
+  "nest": {
+    "seconds": 22.9,
+    "nodes": {
+      "asset": 2,
+      "column": 35,
+      "external": 16,
+      "js_class": 2866,
+      "js_function": 7435,
+      "js_module": 2401,
+      "js_type": 870,
+      "js_variable": 12256,
+      "name": 1141,
+      "package": 138,
+      "package_export": 442,
+      "route": 427,
+      "table": 7,
+      "url": 2,
+      "vuex_action": 4
+    },
+    "links": {
+      "backed_by": 10,
+      "calls exact": 36957,
+      "calls inferred": 2541,
+      "calls_unresolved": 33942,
+      "contains": 23887,
+      "dispatches": 83,
+      "dispatches inferred": 1,
+      "exports": 2649,
+      "fetches": 2,
+      "implemented_by": 983,
+      "imports": 8768,
+      "inherits": 801,
+      "instantiates": 5494,
+      "maps_to_column": 18,
+      "overrides": 1223,
+      "references": 61478,
+      "resolves_to": 1,
+      "routes_to": 566
+    },
+    "digest": "dc1288c3",
+    "compiler": {
+      "uses": 2805,
+      "found": 2654,
+      "exact_wrong": 0
+    },
+    "routes": {
+      "declared": 532,
+      "missed": []
+    },
+    "tools": {
+      "calls": 1138,
+      "problems": []
+    }
+  },
+  "penny-bot": {
+    "seconds": 5.6,
+    "nodes": {
+      "class": 443,
+      "constant": 25,
+      "enum": 440,
+      "external": 37,
+      "field": 4199,
+      "file": 191,
+      "function": 178,
+      "interface": 15,
+      "method": 1173,
+      "view": 3
+    },
+    "links": {
+      "calls exact": 1060,
+      "calls inferred": 350,
+      "contains": 6100,
+      "implemented_by": 85,
+      "inherits": 1804,
+      "instantiates": 331,
+      "overrides": 111,
+      "references": 7210
+    },
+    "digest": "755b0fbb",
+    "tools": {
+      "calls": 853,
+      "problems": []
+    }
+  },
+  "plausible": {
+    "seconds": 9.2,
+    "nodes": {
+      "asset": 12,
+      "class": 1453,
+      "column": 482,
+      "external": 97,
+      "file": 1389,
+      "function": 5809,
+      "interface": 1,
+      "js_class": 4,
+      "js_function": 1056,
+      "js_module": 304,
+      "js_type": 287,
+      "js_variable": 1530,
+      "name": 250,
+      "package": 71,
+      "package_export": 179,
+      "route": 247,
+      "table": 62,
+      "url": 5,
+      "view": 175
+    },
+    "links": {
+      "association": 93,
+      "backed_by": 64,
+      "calls exact": 24665,
+      "calls inferred": 33,
+      "calls_unresolved": 4219,
+      "contains": 9345,
+      "exports": 829,
+      "fetches": 5,
+      "imports": 1573,
+      "inherits": 41,
+      "instantiates": 18,
+      "overrides": 8,
+      "references": 25833,
+      "renders": 130,
+      "resolves_to": 5,
+      "routes_to": 248
+    },
+    "digest": "0d6490fc",
+    "routes": {
+      "declared": 246,
+      "missed": [
+        "lib/plausible_web/router.ex:242 get(\"/openapi\", OpenApiSpex.Plug.RenderSpec, [])"
+      ]
+    },
+    "tools": {
+      "calls": 1531,
+      "problems": []
+    }
+  },
+  "umami": {
+    "seconds": 10.9,
+    "nodes": {
+      "asset": 27,
+      "column": 259,
+      "external": 6,
+      "i18n_key": 4,
+      "js_class": 11,
+      "js_function": 2653,
+      "js_module": 1553,
+      "js_type": 513,
+      "js_variable": 5606,
+      "name": 343,
+      "package": 90,
+      "package_export": 423,
+      "route": 283,
+      "table": 29
+    },
+    "links": {
+      "association": 60,
+      "calls exact": 20726,
+      "calls inferred": 32,
+      "calls_unresolved": 8850,
+      "contains": 9452,
+      "exports": 2641,
+      "implemented_by": 1,
+      "imports": 7066,
+      "inherits": 64,
+      "instantiates": 37,
+      "overrides": 22,
+      "references": 25343,
+      "routes_to": 283,
+      "translates": 4
+    },
+    "digest": "aa02ffd6",
+    "compiler": {
+      "uses": 10178,
+      "found": 10114,
+      "exact_wrong": 0
+    },
+    "routes": {
+      "declared": 213,
+      "missed": []
+    },
+    "tools": {
+      "calls": 1173,
+      "problems": []
+    }
+  }
+}

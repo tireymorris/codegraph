@@ -1,0 +1,86 @@
+# Public projects, each held at one commit so that results change only when codegraph does.
+gotify:
+  url: https://github.com/gotify/server
+  commit: a1ae83a8dfbeaf1b3583a1a3d43d68e6fd3cccb6
+  quick: true
+  routes: { pattern: '\.(GET|POST|PUT|DELETE|PATCH)\("', files: [.go] }
+healthchecks:
+  url: https://github.com/healthchecks/healthchecks
+  commit: 54c16e9243a4e43a695ca24b1d547f266aa7fe17
+  quick: true
+  routes: { pattern: '^\s*path\((?!.*include\()', files: [.py] }
+express-realworld:
+  url: https://github.com/gothinkster/node-express-realworld-example-app
+  commit: 30b68e1e881462b2f4164ea09ab4c4f5699c7b0b
+  quick: true
+lobsters:
+  url: https://github.com/lobsters/lobsters
+  commit: 82ddb2b3f889e409938e2ccc72937ae180e80cad
+  quick: true
+clean-architecture:
+  url: https://github.com/ardalis/CleanArchitecture
+  commit: 8956739b6fcc7449a3f5dafacabf065479a24775
+  quick: true
+  routes: { pattern: '^\s*(Get|Post|Put|Delete|Patch)\(', files: [.cs] }
+codegraph:
+  url: https://github.com/tireymorris/codegraph
+  commit: bda7b8c7cd8b5db3987640423a1ab28cba350ef3
+  quick: true
+listmonk:
+  url: https://github.com/knadh/listmonk
+  commit: 1c53af73702547ed11ece6f0fa71cc7aab85772d
+  routes: { pattern: 'g\.(GET|POST|PUT|DELETE)\("', files: [.go] }
+lemmy:
+  url: https://github.com/LemmyNet/lemmy
+  commit: 367901fb922ecde0a38dfafa8b8e3655feed2506
+  routes: { pattern: '\.route\(', files: [.rs] }
+django-oscar:
+  url: https://github.com/django-oscar/django-oscar
+  commit: 4890ee2a01465c6a4cf0b69302081606b1ee9eac
+  routes: { pattern: '^\s*(re_)?path\(', files: [.py] }
+umami:
+  url: https://github.com/umami-software/umami
+  commit: 71b7be542490e6b7b342e4cf6873af592fbc1833
+  routes: { pattern: "^export (async )?function (GET|POST|PUT|DELETE|PATCH)", files: [.ts] }
+nest:
+  url: https://github.com/nestjs/nest
+  commit: 4e115d6fcd8bf742a38488be06172f7efd478c3f
+  routes: { pattern: '^\s*@(Get|Post|Put|Delete|Patch|All)\(', files: [.ts] }
+memos:
+  url: https://github.com/usememos/memos
+  commit: fa8a258ed4f6c726e42f3622fb1daf1e2e7f24a9
+dispatch:
+  url: https://github.com/Netflix/dispatch
+  commit: dd2837e82a0bf5565b1b4b4b91ea30b7262d4061
+  routes: { pattern: '^@\w+\.(get|post|put|patch|delete)\(', files: [.py] }
+immich:
+  url: https://github.com/immich-app/immich
+  commit: 9da137a349df0447495708be1635920b1178417f
+  routes: { pattern: '^\s*@(Get|Post|Put|Delete|Patch)\(', files: [.ts] }
+mastodon:
+  url: https://github.com/mastodon/mastodon
+  commit: bbe80fb4d2f63eebaefde9292e25fed608f307ed
+firefly-iii:
+  url: https://github.com/firefly-iii/firefly-iii
+  commit: 0c0fd18ba9ebe6d32bff54971aa283d72324df7e
+  routes: { pattern: 'Route::(get|post|put|delete|patch)\(', files: [.php] }
+halo:
+  url: https://github.com/halo-dev/halo
+  commit: 800cb339e1eb33e954b2a083003460c35db25cc1
+  routes: { pattern: '\.(GET|POST|PUT|DELETE|PATCH)\($|\.(GET|POST|PUT|DELETE|PATCH)\("', files: [.java] }
+plausible:
+  url: https://github.com/plausible/analytics
+  commit: 5fbe5520760acdf55271966f6a91176897879fdc
+  routes: { pattern: '^\s*(get|post|put|delete|patch|live)[ (]"', files: [.ex] }
+jekyll:
+  url: https://github.com/jekyll/jekyll
+  commit: 97c3bdc822df9d5bea4c269b29a28de5a5e29d70
+penny-bot:
+  url: https://github.com/vapor/penny-bot
+  commit: 5059e1a500279a61e359acb450ca03faaa6dff81
+curl:
+  url: https://github.com/curl/curl
+  commit: 9fd1c2a1a6467cd0cf91d671bf1c1d91b747b004
+bitwarden-android:
+  url: https://github.com/bitwarden/android
+  commit: a75141960e845f9bd49fe5f983ad80f24c043626

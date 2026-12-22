@@ -36,4 +36,14 @@ RSpec.describe "Projects that aren't Rails" do
     expect(unused).to include("Names#forgotten", "Plain#visit_shop")
     expect(unused).not_to include "visit_call_node"
   end
+
+  it "keeps a link to an image, and a constant added to a library's class" do
+    graph = build_graph(
+      "config/application.rb" => "Rack::Request::PARSERS = {}.freeze\n",
+      "app/helpers/logo_helper.rb" => "module LogoHelper\n  def logo = vite_asset_path('images/logo.svg')\nend\n",
+      "app/javascript/images/logo.svg" => "<svg/>", "app/javascript/entrypoints/a.js" => ""
+    )
+    expect(graph.edges.reject { graph.node?(it[:to]) && graph.node?(it[:from]) }).to eq []
+    expect(graph.out_edges("rb:LogoHelper#logo", type: :mounts).pluck(:to)).to eq ["asset:app/javascript/images/logo.svg"]
+  end
 end
