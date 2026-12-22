@@ -41,17 +41,19 @@ module Codegraph
         columns << Column.new(name: "id", type: "primary_key", line: node.location.start_line, null: false) unless id_false?(options)
         statements = node.block&.body&.body || []
         statements.each do |call|
-          next unless call.is_a?(Prism::CallNode) && call.receiver && call.arguments
+          next unless call.is_a?(Prism::CallNode) && call.receiver
+
+          if call.name == :timestamps
+            %w[created_at updated_at].each { columns << Column.new(name: it, type: "datetime", line: call.location.start_line, null: false) }
+            next
+          end
+          next unless call.arguments
 
           column = call.arguments.arguments.first
           next unless column.is_a?(Prism::StringNode)
           next if %i[index check_constraint].include?(call.name)
 
-          if call.name == :timestamps
-            %w[created_at updated_at].each { columns << Column.new(name: it, type: "datetime", line: call.location.start_line, null: false) }
-          else
-            columns << Column.new(name: column.unescaped, type: call.name.to_s, line: call.location.start_line, null: !null_false?(call))
-          end
+          columns << Column.new(name: column.unescaped, type: call.name.to_s, line: call.location.start_line, null: !null_false?(call))
         end
         Table.new(name: name.unescaped, line: node.location.start_line, columns:)
       end

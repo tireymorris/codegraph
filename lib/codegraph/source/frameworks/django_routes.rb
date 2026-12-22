@@ -9,6 +9,12 @@ module Codegraph
       class DjangoRoutes < Framework
         PATHS = %w[path re_path url].freeze
         ACTIONS = { "list" => ["GET", ""], "create" => ["POST", ""], "retrieve" => ["GET", "/:pk"], "update" => ["PUT", "/:pk"], "partial_update" => ["PATCH", "/:pk"], "destroy" => ["DELETE", "/:pk"] }.freeze
+        # What each of REST framework's own classes answers without the project writing a method.
+        GIVEN = {
+          "ModelViewSet" => ACTIONS.keys, "ReadOnlyModelViewSet" => %w[list retrieve],
+          "ListModelMixin" => %w[list], "CreateModelMixin" => %w[create], "RetrieveModelMixin" => %w[retrieve],
+          "UpdateModelMixin" => %w[update partial_update], "DestroyModelMixin" => %w[destroy]
+        }.freeze
 
         def link
           return unless language.name == :python && uses?(/\A(django|rest_framework)\b/)
@@ -97,17 +103,19 @@ module Codegraph
           type = named(site.args[1], site.file, site.owner)
           return unless path && type&.type?
 
-          generic = @program.external_bases(type).any? { it.match?(/ViewSet\z/) }
+          given = library_actions(type)
           prefixes(site).each do |prefix|
             ACTIONS.each do |action, (verb, suffix)|
               method = @program.method_named(type, action)
-              next unless method || generic
+              next unless method || given.include?(action)
 
               @graph.add_edge(add_route(verb, "#{prefix}/#{path}#{suffix}", site.file, site.line), method&.id || type.id, :routes_to, file: site.file, line: site.line)
             end
             @program.lineage(type).flat_map { it.methods.values }.each { extra_action(it, "#{prefix}/#{path}", site) }
           end
         end
+
+        def library_actions(type) = @program.external_bases(type).flat_map { GIVEN.fetch(it.split(".").last, []) }
 
         def extra_action(method, base, site)
           _, _, options = mark(method, "action")

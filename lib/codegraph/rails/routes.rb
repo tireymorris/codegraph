@@ -538,7 +538,8 @@ module Codegraph
             return true
           end
 
-          options.each_key { |k| (options[:constraints] ||= {})[k] = options.delete(k) if options[k].is_a?(Regexp) }
+          patterns = options.select { |_, value| value.is_a?(Regexp) }
+          options = options.except(*patterns.keys).merge(constraints: (options[:constraints] || {}).merge(patterns)) if patterns.any?
 
           scope_options = options.except(*RESOURCE_OPTIONS)
           options.slice!(*RESOURCE_OPTIONS)

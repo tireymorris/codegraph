@@ -2,14 +2,18 @@ require "tmpdir"
 require "codegraph/indexer"
 require "codegraph/query"
 
-# Builds the graph of a few inline files.
+# Writes a few inline files, and builds their graph.
 module SourceTree
+  def write_sources(root, sources)
+    sources.each do |path, body|
+      FileUtils.mkdir_p(File.join(root, File.dirname(path)))
+      File.write(File.join(root, path), body)
+    end
+  end
+
   def build_graph(sources)
     Dir.mktmpdir do |root|
-      sources.each do |path, body|
-        FileUtils.mkdir_p(File.join(root, File.dirname(path)))
-        File.write(File.join(root, path), body)
-      end
+      write_sources(root, sources)
       Codegraph::Indexer.new(root:, log: nil).build
     end
   end

@@ -75,9 +75,10 @@ module Codegraph
         when "attr_accessor", "attr_reader", "attr_writer"
           attrs(owner, fact, symbols, name, fact[:sclass] ? :singleton : :instance, visibility: fact[:visibility] || :public)
         when "cattr_accessor", "mattr_accessor", "cattr_reader", "mattr_reader", "class_attribute", "thread_mattr_accessor"
-          attrs(owner, fact, symbols, name.end_with?("reader") ? "attr_reader" : "attr_accessor", :singleton)
+          kind = name.end_with?("reader") ? "attr_reader" : "attr_accessor"
+          attrs(owner, fact, symbols, kind, :singleton)
           instance = options[:instance_accessor] != false && options[:instance_reader] != false
-          attrs(owner, fact, symbols, "attr_accessor", :instance) if instance
+          attrs(owner, fact, symbols, kind, :instance) if instance
           predicates(owner, fact, symbols, instance) if name == "class_attribute" && options[:instance_predicate] != false
         when "attribute", "store_accessor", "attribute_method_suffix"
           attrs(owner, fact, symbols.drop(name == "store_accessor" ? 1 : 0), "attr_accessor", :instance)
