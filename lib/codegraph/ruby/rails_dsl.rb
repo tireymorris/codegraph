@@ -42,6 +42,8 @@ module Codegraph
 
       def table_for(qname) = @models[qname]
 
+      def names_in(items, file) = loop_items(items, file) - Array(items[:except])
+
       private
       def load_inflections
         path = File.join(Dir.pwd, "config/initializers/inflections.rb")
@@ -229,7 +231,7 @@ module Codegraph
 
       def looped_names(fact)
         items, prefix, suffix = fact[:loop].values_at(:items, :prefix, :suffix)
-        (loop_items(items, fact[:file]) - Array(items[:except])).map { "#{prefix}#{it}#{suffix}" }
+        names_in(items, fact[:file]).map { "#{prefix}#{it}#{suffix}" }
       end
 
       def loop_items(items, file, depth = 0)

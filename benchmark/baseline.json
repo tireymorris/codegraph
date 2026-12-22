@@ -1,6 +1,6 @@
 {
   "bitwarden-android": {
-    "seconds": 18.0,
+    "seconds": 17.9,
     "nodes": {
       "class": 5468,
       "column": 47,
@@ -93,7 +93,7 @@
     }
   },
   "codegraph": {
-    "seconds": 1.4,
+    "seconds": 1.3,
     "nodes": {
       "class": 77,
       "constant": 189,
@@ -112,7 +112,7 @@
     },
     "links": {
       "calls exact": 4866,
-      "calls heuristic": 1848,
+      "calls heuristic": 1842,
       "calls inferred": 195,
       "calls_unresolved": 954,
       "contains": 2639,
@@ -130,14 +130,14 @@
       "super": 18,
       "tests": 4
     },
-    "digest": "da67c43d",
+    "digest": "9478842b",
     "tools": {
       "calls": 1160,
       "problems": []
     }
   },
   "curl": {
-    "seconds": 7.5,
+    "seconds": 7.4,
     "nodes": {
       "class": 1109,
       "constant": 5639,
@@ -176,10 +176,10 @@
       "file": 651,
       "function": 2476,
       "js_class": 6,
-      "js_function": 4396,
+      "js_function": 4447,
       "js_module": 588,
       "js_type": 13,
-      "js_variable": 6503,
+      "js_variable": 6504,
       "method": 564,
       "name": 152,
       "package": 52,
@@ -192,22 +192,22 @@
       "vuex_action": 491,
       "vuex_getter": 65,
       "vuex_module": 54,
-      "vuex_mutation": 504,
+      "vuex_mutation": 505,
       "vuex_state": 218
     },
     "links": {
       "alias_of": 1967,
       "association": 23,
       "backed_by": 38,
-      "calls exact": 15118,
+      "calls exact": 15129,
       "calls inferred": 6,
       "calls_unresolved": 647,
-      "commits": 1173,
-      "contains": 17120,
-      "dispatches": 785,
+      "commits": 1389,
+      "contains": 17172,
+      "dispatches": 786,
       "emits": 186,
       "exports": 557,
-      "implemented_by": 935,
+      "implemented_by": 986,
       "imports": 10152,
       "includes": 1,
       "inherits": 1006,
@@ -216,11 +216,11 @@
       "maps_getter": 249,
       "maps_to_column": 125,
       "overrides": 126,
-      "references": 33843,
+      "references": 33947,
       "renders": 6769,
       "routes_to": 372
     },
-    "digest": "297fbc50",
+    "digest": "b7163dc8",
     "compiler": {
       "uses": 4971,
       "found": 4890,
@@ -236,7 +236,7 @@
     }
   },
   "django-oscar": {
-    "seconds": 3.2,
+    "seconds": 3.1,
     "nodes": {
       "class": 1765,
       "column": 481,
@@ -332,7 +332,7 @@
     }
   },
   "firefly-iii": {
-    "seconds": 7.6,
+    "seconds": 7.4,
     "nodes": {
       "asset": 1,
       "class": 1223,
@@ -448,7 +448,7 @@
     }
   },
   "halo": {
-    "seconds": 26.6,
+    "seconds": 25.8,
     "nodes": {
       "asset": 23,
       "class": 1878,
@@ -509,7 +509,7 @@
     }
   },
   "healthchecks": {
-    "seconds": 2.3,
+    "seconds": 2.2,
     "nodes": {
       "class": 659,
       "column": 130,
@@ -561,7 +561,7 @@
     }
   },
   "immich": {
-    "seconds": 35.9,
+    "seconds": 35.0,
     "nodes": {
       "asset": 153,
       "class": 1523,
@@ -655,11 +655,11 @@
       "instantiates heuristic": 1,
       "overrides": 19,
       "references": 2437,
-      "references heuristic": 1,
+      "references heuristic": 6,
       "references inferred": 2,
       "super": 3
     },
-    "digest": "cf473662",
+    "digest": "ae66d035",
     "tools": {
       "calls": 881,
       "problems": []
@@ -806,7 +806,7 @@
       "builds": 18,
       "callback": 138,
       "calls exact": 2652,
-      "calls heuristic": 1576,
+      "calls heuristic": 1347,
       "calls inferred": 2229,
       "calls_unresolved": 46,
       "contains": 3295,
@@ -828,6 +828,7 @@
       "prepends": 2,
       "reads_column": 515,
       "references": 3723,
+      "references heuristic": 22,
       "renders": 381,
       "resolves_to": 1,
       "routes_to": 203,
@@ -836,14 +837,14 @@
       "uses_route": 341,
       "writes_column": 454
     },
-    "digest": "b5b35caf",
+    "digest": "8b6047af",
     "tools": {
-      "calls": 1549,
+      "calls": 1548,
       "problems": []
     }
   },
   "mastodon": {
-    "seconds": 16.9,
+    "seconds": 16.3,
     "nodes": {
       "asset": 208,
       "class": 1394,
@@ -874,7 +875,7 @@
       "backed_by": 155,
       "callback": 897,
       "calls exact": 22216,
-      "calls heuristic": 7607,
+      "calls heuristic": 7189,
       "calls inferred": 2316,
       "calls_unresolved": 2468,
       "contains": 26538,
@@ -896,7 +897,7 @@
       "overrides": 417,
       "reads_column": 1522,
       "references": 34194,
-      "references heuristic": 13,
+      "references heuristic": 637,
       "references inferred": 117,
       "renders": 56,
       "resolves_to": 5,
@@ -908,14 +909,14 @@
       "uses_route": 1468,
       "writes_column": 927
     },
-    "digest": "8f178f98",
+    "digest": "1862bc1b",
     "tools": {
       "calls": 1954,
       "problems": []
     }
   },
   "memos": {
-    "seconds": 25.1,
+    "seconds": 24.7,
     "nodes": {
       "asset": 14,
       "class": 821,
@@ -969,7 +970,7 @@
     }
   },
   "nest": {
-    "seconds": 22.9,
+    "seconds": 22.5,
     "nodes": {
       "asset": 2,
       "column": 35,
@@ -1023,7 +1024,7 @@
     }
   },
   "penny-bot": {
-    "seconds": 5.6,
+    "seconds": 5.5,
     "nodes": {
       "class": 443,
       "constant": 25,
@@ -1053,7 +1054,7 @@
     }
   },
   "plausible": {
-    "seconds": 9.2,
+    "seconds": 9.1,
     "nodes": {
       "asset": 12,
       "class": 1453,
@@ -1106,7 +1107,7 @@
     }
   },
   "umami": {
-    "seconds": 10.9,
+    "seconds": 10.6,
     "nodes": {
       "asset": 27,
       "column": 259,

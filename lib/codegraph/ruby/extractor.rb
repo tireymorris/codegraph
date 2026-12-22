@@ -17,6 +17,11 @@ module Codegraph
       ].freeze
       KEY_ITERATORS = (ELEMENT_ITERATORS + %i[each_key each_pair]).freeze
       ALWAYS_PRIVATE = %w[initialize initialize_copy initialize_dup initialize_clone respond_to_missing?].freeze
+      # Macros that change or define the methods they name instead of calling them.
+      NAMING_MACROS = %i[
+        private public protected private_class_method public_class_method module_function private_constant attr_reader attr_writer attr_accessor
+        alias_method undef_method remove_method define_method delegate memoize memo_wise attribute helper_method ruby2_keywords
+      ].freeze
       ATTR_MACROS = %i[attr_reader attr_writer attr_accessor].freeze
       SELF_YIELDERS = %i[tap then yield_self with_lock].freeze
       FACTORY_METHODS = %i[create build build_stubbed create_list build_list build_stubbed_list].freeze
@@ -245,7 +250,7 @@ module Codegraph
             visibility: current_visibility(ctx, false), loop: (loop_names(args.first, ctx) if name == :define_method)
           }
           record_string(:layout, args.first.unescaped.scrub, node, ctx) if name == :layout && args.first.is_a?(Prism::StringNode)
-          record_raw_call(name.to_s, [:self], node, ctx, columns: column_args(node, args, ctx))
+          record_raw_call(name.to_s, [:self], node, ctx, columns: column_args(node, args, ctx), **named_in(node, args, ctx))
           args.each { visit(it, ctx) }
           visit_call_block(node, ctx.with(method_index: nil))
         end
@@ -409,7 +414,8 @@ module Codegraph
         elsif SEND_METHODS.include?(node.name) && args.first.is_a?(Prism::LocalVariableReadNode) && (symbols = ctx.symbol_params&.[](args.first.name.to_s))
           symbols.each { record_raw_call(it, receiver, node, ctx, via: name) }
         elsif SEND_METHODS.include?(node.name) && args.first && !args.first.is_a?(Prism::StringNode)
-          record_raw_call(DYNAMIC_SEND, receiver, node, ctx, via: name)
+          items = ctx.loops&.[](args.first.name.to_s) if args.first.is_a?(Prism::LocalVariableReadNode)
+          record_raw_call(DYNAMIC_SEND, receiver, node, ctx, via: name, items:)
         elsif node.name == :method && args.first.is_a?(Prism::SymbolNode)
           record_raw_call(args.first.unescaped.scrub, receiver, node, ctx, via: "method")
         end
@@ -420,7 +426,7 @@ module Codegraph
         class_args = record_class_name_strings(args, ctx)
         @facts[:calls] << call_fact(name, receiver, node, ctx, args: args.size, safe: node.safe_navigation?,
                                                                class_arg: class_args.first, columns: column_args(node, args, ctx),
-                                                               policy: policy_args(node, args, ctx))
+                                                               policy: policy_args(node, args, ctx), **named_in(node, args, ctx))
       end
 
       def visit_runner(node, ctx)
@@ -476,7 +482,7 @@ module Codegraph
         when Prism::HashNode
           keys = node.elements.map { literal(it.key, ctx) if it.is_a?(Prism::AssocNode) }
           { names: keys.map(&:to_s) } if keys.all? { it.is_a?(String) || (it.is_a?(Symbol) && it != :__expr__) }
-        when Prism::ConstantReadNode, Prism::ConstantPathNode then { const: const_ref(node, ctx) }
+        when Prism::ConstantReadNode, Prism::ConstantPathNode then const_ref(node, ctx)&.then { { const: it } }
         when Prism::CallNode
           return unless node.receiver
           return loop_items(node.receiver, ctx) if %i[freeze keys uniq].include?(node.name)
@@ -687,6 +693,18 @@ module Codegraph
         end
       end
 
+      # Symbols handed to a macro in a class body, and the object handed to `Wisper.subscribe`.
+      def named_in(node, args, ctx)
+        if node.name == :subscribe && node.receiver && const_path(node.receiver) == "Wisper" && args.first
+          events = args.last.is_a?(Prism::KeywordHashNode) && args.last.elements.find { it.is_a?(Prism::AssocNode) && it.key.is_a?(Prism::SymbolNode) && it.key.unescaped == "on" }
+          { listener: type_of(args.first, ctx), events: events ? listed_names(events.value) : nil }
+        elsif node.receiver.nil? && ctx.method_index.nil? && ctx.singleton && NAMING_MACROS.exclude?(node.name)
+          { symbols: args.grep(Prism::SymbolNode).map { it.unescaped.scrub }.presence }
+        else
+          {}
+        end
+      end
+
       def call_fact(name, receiver, node, ctx, **extra)
         {
           name:, receiver:, scope: ctx.scope, method: ctx.method_index, singleton: ctx.singleton,
@@ -864,7 +882,7 @@ module Codegraph
             key = literal(element.key, ctx)
             hash[key.is_a?(String) ? key.to_sym : key] = literal(element.value, ctx)
           end
-        when Prism::ConstantReadNode, Prism::ConstantPathNode then { const: const_ref(node, ctx) }
+        when Prism::ConstantReadNode, Prism::ConstantPathNode then const_ref(node, ctx)&.then { { const: it } }
         when Prism::LambdaNode then :__lambda__
         when Prism::CallNode
           return node.receiver.unescaped.scrub if node.name == :freeze && node.receiver.is_a?(Prism::StringNode)

@@ -24,10 +24,12 @@ module Codegraph
 
       def languages = LANGUAGES
 
+      WINDOW_EVENT = /\.window#on(error|load|unload|beforeunload|popstate|hashchange|message|resize|scroll|focus|blur|online|offline|storage|pageshow|pagehide|unhandledrejection)\z/
+
       def entry_point?(node)
         name = node[:name].to_s
         return true if CALLED_BY_NAME.include?(name) || name.start_with?("watch:") || node[:props][:section] == "watch"
-        return true if node[:id].include?(".props.")
+        return true if node[:id].include?(".props.") || node[:id].match?(WINDOW_EVENT)
         return true if node[:locations].any? && node[:locations].all? { it[:file].to_s.match?(/\.stories\.\w+\z/) }
 
         node[:kind] == :js_variable && store_section?(node)

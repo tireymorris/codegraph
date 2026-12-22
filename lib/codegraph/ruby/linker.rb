@@ -12,6 +12,7 @@ module Codegraph
     # bound to a definition land in graph unresolved index (name → sites) instead of edges.
     class Linker
       JOB_METHODS = %w[perform_async perform_in perform_at perform_bulk perform_later perform_now perform_inline].freeze
+      RSPEC_COUNTS = %w[once twice thrice].freeze
       MAILER_ROOTS = %w[ActionMailer::Base ApplicationMailer].freeze
       CONTROLLER_ROOTS = %w[ActionController::Base ApplicationController ActionController::API].freeze
       LAMBDA_DSL = %w[scope define_method define_singleton_method].freeze
@@ -248,12 +249,13 @@ module Codegraph
         @graph.add_edge(caller_id(file, ref[:scope], ref[:method], line: ref[:line]), ensure_const_node(qname), :references, file:, line: ref[:line], via: ref[:string] ? "string" : nil)
       end
 
-      # `query.public_send(name)` reaches the methods a constant in the same file lists.
+      # `query.public_send(name)` reaches the methods named by the list being looped over, or else by a constant in the same file.
       def emit_dynamic_send(from, type, call, file, facts)
         mark_dynamic_send(type, call)
         return unless type && %i[instance singleton].include?(type[0]) && call[:receiver] != [:self]
 
-        facts[:listed].uniq.each do |word|
+        names = call[:items] ? @dsl.names_in(call[:items], file) : facts[:listed].uniq
+        names.each do |word|
           method = bind(type, word)
           next unless method && method[:owner] == type[1] && method[:visibility] == :public
 
@@ -264,6 +266,31 @@ module Codegraph
       def mark_dynamic_send(type, call)
         node = type && @graph.node("rb:#{type[1]}")
         node[:props][:dynamic_send] = [node[:props][:dynamic_send], call[:via] == "public_send" ? :public : :any].compact.min_by { it == :any ? 0 : 1 } if node
+      end
+
+      # `Wisper.subscribe(Fraud, on: [:paid])` calls `Fraud.paid` when that event is sent.
+      def emit_listener(from, call, ctx, file)
+        type, confidence = @types.resolve(call[:listener], ctx)
+        side = { instance: :instance, singleton: :singleton }[type&.first] or return
+        methods = @program.methods.dig(type[1], side) || {}
+        methods.each_value do |method|
+          next if method[:visibility] != :public || call[:events]&.exclude?(method[:name])
+
+          @graph.add_edge(from, @program.method_id(type[1], side, method[:name]), :dispatches, file:, line: call[:line], confidence:, via: "subscribe", receiver: type[1])
+        end
+      end
+
+      # `friendly_id :name_and_number` in a class body: a macro given one of the class's own methods.
+      def emit_named_method(from, type, call, file)
+        return unless type&.first == :singleton
+
+        call[:symbols].each do |name|
+          method = @program.methods.dig(type[1], :instance, name)
+          to = method && @program.method_id(type[1], :instance, name)
+          next if method.nil? || method[:generated_by] || @graph.in_edges(to).any? { it[:from] == from && it[:type] != :contains }
+
+          @graph.add_edge(from, to, :references, file:, line: call[:line], confidence: :heuristic, via: call[:name])
+        end
       end
 
       # Only app classes: `ActiveRecord::Base.descendants` would otherwise vouch for every model.
@@ -304,6 +331,8 @@ module Codegraph
         return emit_dynamic_send(from, type, call, file, facts) if name == Extractor::DYNAMIC_SEND
         return emit_runtime_const(from, type, name, call, file) if name.start_with?("::")
 
+        emit_listener(from, call, ctx, file) if call[:listener]
+        emit_named_method(from, type, call, file) if call[:symbols]
         mark_enumerated(type) if %w[descendants subclasses].include?(name) && !in_spec?(file, call[:scope])
 
         emit_columns(from, type, call, file) if call[:columns]
@@ -327,7 +356,7 @@ module Codegraph
           nil
         elsif (route = route_helper(name, call))
           @graph.add_edge(from, route, :uses_route, file:, line: call[:line])
-        elsif type.nil? && (unique = unique_method(name))
+        elsif type.nil? && (unique = guess(name, call, file))
           @graph.add_edge(from, unique, :calls, file:, line: call[:line], confidence: :heuristic, via: "unique_name")
         elsif (mailer_action = mailer_dispatch(type, name))
           @graph.add_edge(from, mailer_action, :calls, file:, line: call[:line], confidence:, via: "mailer")
@@ -768,6 +797,15 @@ module Codegraph
           table[fact[:name]] = fact[:name]
           fact[:aliases].each { table[it] ||= fact[:name] }
         end
+      end
+
+      # A bare call reaches only what is mixed in, and RSpec's own words are never the app's.
+      def guess(name, call, file)
+        unique = unique_method(name)
+        return if unique.nil? || (RSPEC_COUNTS.include?(name) && in_spec?(file, call[:scope]))
+
+        owner = @graph.node(unique)&.dig(:props, :owner)
+        unique unless call[:receiver] == [:self] && @program.class?(owner) && owner != "Object"
       end
 
       def unique_method(name)

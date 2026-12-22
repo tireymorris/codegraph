@@ -301,7 +301,7 @@ function memberChain(node) {
   let current = node;
   while (current) {
     if (current.type === "MemberExpression" || current.type === "OptionalMemberExpression") {
-      const name = current.computed ? literalString(current.property) : (current.property.name ?? current.property.id?.name);
+      const name = current.computed ? literalString(current.property) : current.property.name ?? current.property.id?.name;
       parts.unshift(name ?? "[]");
       current = current.object;
     } else if (current.type === "ThisExpression") {
@@ -329,6 +329,11 @@ function functionValue(node) {
   if (!node) return null;
   if (["FunctionExpression", "ArrowFunctionExpression"].includes(node.type)) return node;
   return null;
+}
+
+// `debounce(async () => { … }, 500)`
+function wrappedFunction(node) {
+  return node?.type === "CallExpression" ? functionValue(node.arguments[0]) : null;
 }
 
 function returnedObject(fn) {
@@ -450,7 +455,9 @@ class ScriptExtractor {
       errorRecovery: true,
       allowReturnOutsideFunction: true,
       allowImportExportEverywhere: true,
-      plugins: this.ts ? ["typescript", "decorators-legacy", ...(this.tsx ? ["jsx"] : [])] : ["jsx", "decorators-legacy", "classProperties"],
+      plugins: this.ts
+        ? ["typescript", "decorators-legacy", ...(this.tsx ? ["jsx"] : [])]
+        : ["jsx", "decorators-legacy", "classProperties"],
     });
     traverse(ast, {
       Program: (path) => {
@@ -712,7 +719,7 @@ class ScriptExtractor {
       init?.type === "CallExpression" && memberChain(init.callee).at(-1) === "createNamespacedHelpers"
         ? this.stringValue(init.arguments[0])
         : null;
-    const helperNamespace = helperNs ? (helperNs.value ?? "") : null;
+    const helperNamespace = helperNs ? helperNs.value ?? "" : null;
     for (const prop of declarator.id.type === "ObjectPattern" ? declarator.id.properties : []) {
       if (prop.type !== "ObjectProperty" || prop.value.type !== "Identifier") continue;
       const local = prop.value.name;
@@ -774,6 +781,9 @@ class ScriptExtractor {
     if (node.type === "CallExpression" && ["defineComponent", "Vue.extend"].includes(memberChain(node.callee).join("."))) {
       node = node.arguments[0];
     }
+    const maker = ["NewExpression", "CallExpression"].includes(node?.type) ? memberChain(node.callee).join(".") : null;
+    const fromVuex = maker === "createStore" && this.facts.imports.some((imp) => imp.source === "vuex");
+    if (fromVuex || ["Vuex.Store", "Vuex.createStore"].includes(maker)) node = node.arguments[0];
     if (node?.type !== "ObjectExpression") return;
     const isOptions = !this.looksLikeVuexModule(node) && this.looksLikeOptions(node);
     if (isOptions) this.collectOptions(node, key, false);
@@ -862,7 +872,7 @@ class ScriptExtractor {
           if (handler) {
             this.addDecl(entryKey, entryName, "function", handler, `${key}.${name}`, { section: "vuex_actions" });
             if (handler.value) this.declOf.set(handler.value, entryKey);
-          } else if (name !== "state" && (entry.type === "ObjectMethod" || functionValue(entry.value))) {
+          } else if (name !== "state" && (entry.type === "ObjectMethod" || functionValue(entry.value) || wrappedFunction(entry.value))) {
             this.addDecl(entryKey, entryName, "function", entry, `${key}.${name}`, { section: `vuex_${name}` });
             if (entry.value) this.declOf.set(entry.value, entryKey);
           }
@@ -985,10 +995,10 @@ class ScriptExtractor {
           const watchKey = `${prefix}watch:${name}`;
           this.addDecl(watchKey, name, "function", entry, isComponent ? null : key, { section: "watch" });
           if (entry.value) this.declOf.set(entry.value, watchKey);
-          this.facts.addRef(watchKey, { this_member: name.split(".")[0] }, "ref", entry.loc.start.line);
+          this.facts.addRef(watchKey, { this_member: name.split(".")[0], options: options.key }, "ref", entry.loc.start.line);
           const handler =
             literalString(entry.value) ?? literalString(entry.value?.properties?.find((p) => keyName(p) === "handler")?.value);
-          if (handler) this.facts.addRef(watchKey, { this_member: handler }, "call", entry.loc.start.line);
+          if (handler) this.facts.addRef(watchKey, { this_member: handler, options: options.key }, "call", entry.loc.start.line);
         }
       } else if (section === "components") {
         for (const entry of value?.type === "ObjectExpression" ? value.properties : []) {
@@ -1142,11 +1152,12 @@ class ScriptExtractor {
   }
 
   thisMemberTarget(name, from) {
-    if (name.startsWith("$") || name.startsWith("_")) return null;
+    if (name.startsWith("$")) return null;
     if (name.startsWith("#")) name = name.slice(1);
     if (from && this.isComponentContext(from)) {
       const owner = this.facts.options.find((o) => from === o.key || from.startsWith(`${o.key}.`)) || this.componentOptions;
       const local = owner?.members[name] ?? (this.isVue ? this.componentOptions?.members[name] : null);
+      if (!local && name.startsWith("_")) return null;
       return local ? { decl: local } : { this_member: name, options: owner?.key ?? "default" };
     }
     const classKey = from?.split(".")[0];
@@ -1185,7 +1196,8 @@ class ScriptExtractor {
         const destructured = binding.path.isVariableDeclarator() && binding.path.node.id.type !== "Identifier";
         const key = destructured ? (self.declKeys.has(node.name) ? node.name : null) : self.declOf.get(binding.path.node);
         if (!key || key === from) return;
-        if (key === self.propsVar && !(isMemberExpression(parent) && parent.object === node && !parent.computed)) self.passesAllProps = { from, line };
+        if (key === self.propsVar && !(isMemberExpression(parent) && parent.object === node && !parent.computed))
+          self.passesAllProps = { from, line };
         const member = isMemberExpression(parent) && parent.object === node && !parent.computed && `${key}.${parent.property.name}`;
         if (member && self.declKeys.has(member) && member !== from)
           self.facts.addRef(from, { decl: member }, isCallee(path.parentPath.parent, parent) ? "call" : "ref", line);
@@ -1314,8 +1326,7 @@ class ScriptExtractor {
       if (
         creations.length === 0 ||
         creations.some(
-          (value) =>
-            value.type !== "NewExpression" || value.callee.type !== "Identifier" || value.callee.name !== creations[0].callee?.name,
+          (value) => value.type !== "NewExpression" || value.callee.type !== "Identifier" || value.callee.name !== creations[0].callee?.name
         )
       )
         return null;
@@ -1455,8 +1466,7 @@ class ScriptExtractor {
         node.quasis
           .map(
             (q, i) =>
-              q.value.cooked +
-              (node.expressions[i] ? (this.stringValue(node.expressions[i], scope || this.programScope)?.value ?? "*") : ""),
+              q.value.cooked + (node.expressions[i] ? this.stringValue(node.expressions[i], scope || this.programScope)?.value ?? "*" : "")
           )
           .join(""),
       ];
@@ -1712,7 +1722,7 @@ class TemplateExtractor {
               .slice(1)
               .join(" in "),
             locals,
-            attrLine,
+            attrLine
           );
         else if (rawName.startsWith("v-slot") || rawName.startsWith("#") || rawName === "slot-scope" || rawName === "scope") continue;
         else if (rawName.startsWith("@") || rawName.startsWith("v-on:")) this.expression(value, scoped, attrLine, true);
