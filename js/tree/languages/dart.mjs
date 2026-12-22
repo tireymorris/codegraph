@@ -31,10 +31,11 @@ const args = (node, w) =>
   argumentsOf(node ? childrenOf(node, "argument", "named_argument") : [], w, (n) => ({ name: n.type === "named_argument" ? childOf(n, "label")?.text.replace(/\s*:$/, "") : null, value: n }));
 
 // `a.b(c).d` is a head followed by selectors, spread over the parent's children.
-function chain(parts, node, w) {
-  let expr = null;
+function chain(parts, node, w, from = null) {
+  let expr = from;
   for (const part of parts) {
-    if (part.type === "selector" || part.type === "unconditional_assignable_selector" || part.type === "conditional_assignable_selector" || part.type === "cascade_selector") {
+    if (part.type === "cascade_section") break;
+    if (part.type === "selector" || part.type === "unconditional_assignable_selector" || part.type === "conditional_assignable_selector" || part.type === "cascade_selector" || part.type === "argument_part") {
       const inner = part.type === "selector" ? named(part)[0] : part;
       if (!inner) continue;
       if (inner.type === "argument_part") expr = callExpr(node, expr, args(childOf(inner, "arguments"), w));
@@ -49,24 +50,26 @@ function chain(parts, node, w) {
 
 const CHAIN = new Set(["identifier", "selector", "this", "super", "string_literal", "parenthesized_expression", "list_literal", "set_or_map_literal", "unconditional_assignable_selector", "const_object_expression", "new_expression", "assignable_expression"]);
 
-function chainsIn(node) {
+const chainsIn = (node) => chainsOf(named(node));
+
+function chainsOf(parts) {
   const groups = [];
-  for (const part of named(node)) {
+  for (const part of parts) {
     if (part.type === "selector" && groups.at(-1)?.open) groups.at(-1).parts.push(part);
     else groups.push({ open: CHAIN.has(part.type), parts: [part] });
   }
   return groups;
 }
 
-function walkChain(parts, node, w) {
+function walkChain(parts, node, w, from) {
   const heads = [];
   let made = false;
   parts.forEach((part, i) => {
     heads.push(part);
-    const inner = part.type === "selector" ? named(part)[0] : null;
+    const inner = part.type === "selector" ? named(part)[0] : part;
     if (inner?.type !== "argument_part") return;
     made = true;
-    const expr = chain(heads, part, w);
+    const expr = chain(heads, part, w, from);
     w.call(part, expr);
     if (expr?.[1]?.[0] === "dot" && ["id", "self"].includes(expr[1][1]?.[0])) w.ref(expr[1][1], part);
     const outer = w.over;
@@ -74,21 +77,36 @@ function walkChain(parts, node, w) {
     w.visit(inner);
     w.over = outer;
   });
-  const whole = chain(parts, node, w);
+  const whole = chain(parts, node, w, from);
   if (!made && whole && ["id", "dot"].includes(whole[0])) w.ref(whole, node);
   if (parts.length === 1 && !["identifier", "this", "super"].includes(parts[0].type)) w.visit(parts[0]);
   else if (made && whole?.[0] === "dot") w.ref(whole, node);
 }
 
-function walkAll(node, w) {
-  for (const { open, parts } of chainsIn(node)) {
+const walkAll = (node, w) => walkEach(named(node), w, node);
+
+function walkEach(all, w, node) {
+  for (const { open, parts } of chainsOf(all)) {
     if (open && (parts.length > 1 || ["identifier"].includes(parts[0].type))) walkChain(parts, node, w);
     else parts.forEach((p) => w.visit(p));
   }
 }
 
+const CASCADE_STEPS = new Set(["cascade_selector", "argument_part", "selector", "unconditional_assignable_selector", "conditional_assignable_selector"]);
+
+// Each section of `Item()..pay()..total = 3` is said of what comes before the first one.
+function cascade(node, w) {
+  const siblings = named(node.parent);
+  const before = siblings.slice(0, siblings.findIndex((n) => n.type === "cascade_section"));
+  const parts = named(node);
+  const end = parts.findIndex((n) => !CASCADE_STEPS.has(n.type));
+  const steps = end < 0 ? parts : parts.slice(0, end);
+  walkChain(steps, node, w, chain(chainsOf(before).at(-1).parts, node, w));
+  walkEach(parts.slice(steps.length), w, node);
+}
+
 const valueOf = (node, w) => {
-  const groups = chainsIn(node).filter((g) => g.parts[0].type !== "label" && g.parts[0].type !== "const_builtin");
+  const groups = chainsIn(node).filter((g) => !["label", "const_builtin", "cascade_section"].includes(g.parts[0].type));
   return groups.length ? chain(groups.at(-1).parts, node, w) : null;
 };
 
@@ -155,7 +173,9 @@ function variables(node, w, declare) {
   }
 }
 
-function walkParts(parts, node, w) {
+function walkParts(all, node, w) {
+  const parts = all.filter((n) => n.type !== "cascade_section");
+  all.filter((n) => n.type === "cascade_section").forEach((n) => w.visit(n));
   if (parts.length > 1 || parts[0].type === "identifier") walkChain(parts, node, w);
   else w.visit(parts[0]);
 }
@@ -256,6 +276,7 @@ export default {
     new_expression: construct,
     const_object_expression: construct,
     type_identifier: (node, w) => w.typeRef(node.text, node),
+    cascade_section: cascade,
     annotation: () => {},
     label: () => {},
     function_body: walkAll,
@@ -265,7 +286,7 @@ export default {
       walkAll(node, w);
     },
     ...Object.fromEntries(
-      ["block", "if_statement", "conditional_expression", "logical_and_expression", "logical_or_expression", "equality_expression", "relational_expression", "additive_expression", "multiplicative_expression", "if_null_expression", "unary_expression", "assignment_expression", "assignable_expression", "parenthesized_expression", "list_literal", "set_or_map_literal", "pair", "spread_element", "if_element", "for_element", "throw_expression", "await_expression", "cascade_section", "type_cast_expression", "type_test_expression", "switch_statement", "switch_expression", "switch_statement_case", "switch_expression_case", "yield_statement", "template_substitution", "string_literal", "while_statement", "do_statement", "assert_statement", "postfix_expression", "throw_expression_without_cascade", "for_statement", "try_statement", "initializers", "field_initializer", "initializer_list_entry"].map((t) => [t, walkAll]),
+      ["block", "if_statement", "conditional_expression", "logical_and_expression", "logical_or_expression", "equality_expression", "relational_expression", "additive_expression", "multiplicative_expression", "if_null_expression", "unary_expression", "assignment_expression", "assignable_expression", "parenthesized_expression", "list_literal", "set_or_map_literal", "pair", "spread_element", "if_element", "for_element", "throw_expression", "await_expression", "type_cast_expression", "type_test_expression", "switch_statement", "switch_expression", "switch_statement_case", "switch_expression_case", "yield_statement", "template_substitution", "string_literal", "while_statement", "do_statement", "assert_statement", "postfix_expression", "throw_expression_without_cascade", "for_statement", "try_statement", "initializers", "field_initializer", "initializer_list_entry"].map((t) => [t, walkAll]),
     ),
   },
   exprs: {

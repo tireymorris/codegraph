@@ -158,6 +158,8 @@ export default {
     },
     keyed_element: (node, w) => w.visit(field(node, "value")),
     return_statement(node, w) {
+      const list = childOf(node, "expression_list");
+      if (list) w.returns(w.expr(named(list)[0]));
       return false;
     },
     selector_expression: useChain,

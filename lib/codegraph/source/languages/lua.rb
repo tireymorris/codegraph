@@ -13,6 +13,9 @@ module Codegraph
           @known = @modules.values.to_set
         end
 
+        # `function Shop:pay()` makes `Shop` a module within the file's own.
+        def nested_modules? = true
+
         def module_of(file, _facts) = @modules[file]
 
         def import_module(import, _file)

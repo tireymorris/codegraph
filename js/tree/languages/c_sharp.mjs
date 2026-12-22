@@ -98,6 +98,8 @@ function variables(node, w, declare) {
     const name = field(d, "name");
     const value = named(d).filter((n) => n.id !== name?.id).at(-1);
     if (name) declare(name.text, { type: declared, value: w.expr(value) }, d);
+    const several = childOf(d, "tuple_pattern");
+    if (several) named(several).forEach((part, i) => part.type === "identifier" && declare(part.text, { value: w.expr(value), part: i }, d));
     w.visit(value);
   }
   w.typeRef(declared, node);

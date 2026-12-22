@@ -271,7 +271,7 @@ module Codegraph
             named(expr, file, owner)&.then { [:entity, it.id] }
           when "dot" then named(expr, file, owner, line)&.then { [:entity, it.id] }
           when "call"
-            return named(["id", "require@#{line}"], file, owner)&.then { [:entity, it.id] } if expr[1] == ["id", "require"]
+            return @program.evaluate(expr, file, owner, line)&.entity&.then { [:entity, it.id] } if expr[1] == ["id", "require"]
 
             entity = @program.callee_of(expr, file, owner, line)&.entity
             entity ? [:entity, entity.id] : (identity(expr[1][1], file, owner, line) if expr[1]&.first == "dot")

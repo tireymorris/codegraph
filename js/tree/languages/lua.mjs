@@ -13,7 +13,10 @@ function define(node, w, target, list, body) {
   }
   const exported = of && of === w.exportedTable;
   const index = w.def(node, "function", name, { params: params(list), of: exported ? null : of, table: of, visibility: of ? "public" : "private", parent: null });
-  w.within(index, () => w.visit(body));
+  w.within(index, () => {
+    if (target.type === "method_index_expression" || (of && params(list)[0]?.name === "self")) w.local("self", { value: id(field(target, "table")) }, node);
+    w.visit(body);
+  });
 }
 
 // `require` itself or a project's own wrapper around it.
@@ -56,7 +59,9 @@ export default {
         const made = value?.type === "function_call" ? w.expr(value) : null;
         if (made && loads(made) && made[2][0]?.[0] === "str" && target.type === "identifier") return w.import({ name: target.text, module: made[2][0][1] }, node);
         if (target.type === "dot_index_expression" && field(target, "table").text === w.exportedTable) passOn(field(target, "field").text, value, w);
-        if (target.type === "identifier" && target.text !== w.exportedTable) w.local(target.text, { value: w.expr(value) }, node);
+        // A table at the top of a file is a namespace for the functions defined on it.
+        const namespace = value?.type === "table_constructor" && w.owner === null;
+        if (target.type === "identifier" && target.text !== w.exportedTable && !namespace) w.local(target.text, { value: w.expr(value) }, node);
         if (value) w.visit(value);
       });
     },
@@ -66,7 +71,7 @@ export default {
     },
     function_call(node, w) {
       const expr = w.expr(node);
-      if (loads(expr) && expr[2][0]?.[0] === "str") w.import({ name: `require@${w.line(node)}`, module: expr[2][0][1] }, node);
+      if (loads(expr) && expr[2][0]?.[0] === "str") w.import({ name: `require@${expr[2][0][1]}`, module: expr[2][0][1] }, node);
       visitCall(node, w, field(node, "name"), [field(node, "arguments")]);
     },
     dot_index_expression: useChain,

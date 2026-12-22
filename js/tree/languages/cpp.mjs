@@ -219,6 +219,10 @@ export default {
       w.visit(field(node, "right"));
       w.visit(field(node, "body"));
     },
+    catch_clause(node, w) {
+      bindParams(params(field(node, "parameters")).filter((p) => p.name), node, w);
+      return false;
+    },
     lambda_expression(node, w) {
       const list = field(field(node, "declarator") ?? node, "parameters");
       if (list) bindParams(params(list).filter((p) => p.name), node, w);

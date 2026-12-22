@@ -72,7 +72,13 @@ module Codegraph
         Array(params).each_with_index do |param, index|
           break if bound.size == names.size
 
-          match(param[:type], evaluate(call[index], file, owner, line), names, bound) if param[:type] && call[index]
+          next unless param[:type] && call[index]
+
+          value = evaluate(call[index], file, owner, line)
+          type = param[:type]
+          # `first(a, b)` fills `T...` one item at a time, and `first(all)` hands over a whole array.
+          type = type.last if param[:rest] && !(value&.kind == :instance && value.ref == "[]")
+          match(type, value, names, bound)
         end
         bound
       end

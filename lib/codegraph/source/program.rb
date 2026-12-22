@@ -18,7 +18,7 @@ module Codegraph
       SAME_COLLECTION = %w[
         stream filter sorted limit skip distinct iter into_iter iter_mut values reversed slice where Where orderBy order_by OrderBy take Take toList
         ToList ToListAsync collect clone cloned as_ref as_mut copy toSet toArray AsNoTracking Include sort sortBy concat lock read write await
-        borrow borrow_mut to_owned asSequence all exclude select_related prefetch_related
+        borrow borrow_mut to_owned asSequence takeIf takeUnless all exclude select_related prefetch_related
       ].freeze
       NOT_AN_ELEMENT = %w[
         len length size count contains includes isEmpty is_empty isPresent is_some is_none is_ok is_err indexOf containsKey keySet keys map flatMap
@@ -28,7 +28,7 @@ module Codegraph
       # Calls that hand back their first argument.
       PASS_THROUGH = %w[verify spy requireNonNull checkNotNull move Some Ok Arc::new Rc::new Box::new Mutex::new RwLock::new].freeze
       # Methods that hand back the object they're called on, when it doesn't define them itself.
-      SAME_OBJECT = %w[Received DidNotReceive ConfigureAwait apply also copy unwrap expect unwrap_or_default clone cloned to_owned as_ref as_mut borrow borrow_mut lock].freeze
+      SAME_OBJECT = %w[Received DidNotReceive ConfigureAwait apply also takeIf takeUnless copy unwrap expect unwrap_or_default clone cloned to_owned as_ref as_mut borrow borrow_mut lock].freeze
       # Calls given a class that return several of it: `items.OfType<Order>()`.
       MANY_OF = %w[OfType Cast Set getBeansOfType].freeze
       ANYTHING = /\A(?:[A-Z]|object|Object|Any)\z/
@@ -51,6 +51,7 @@ module Codegraph
         @module_of.update(facts.to_h { |file, data| [file, language.module_of(file, data).to_s] })
         facts.each { |file, data| declare(file, data) }
         attach_detached_methods
+        @module_prefixes = nil # Lua's methods make modules of their own.
         index_imports
         index_locals
         entities.each_value { it.bases = resolve_bases(it) if it.type? }
@@ -545,15 +546,23 @@ module Codegraph
         when "self" then enclosing_type(file, owner)&.then { Value.new(:instance, it, [], true) }
         when "super" then enclosing_type(file, owner)&.then { Value.new(:super, it, [], true) }
         when "dot" then settle(member_of(expr, file, owner, line))
-        when "call" then call_value(expr, file, owner, line)
+        when "call" then required(expr, file) || call_value(expr, file, owner, line)
         when "new" then made(typed(expr[1], file, owner), expr[2], nil, file, owner, line)
         when "type" then typed(expr[1], file, owner)
         when "item" then element(evaluate(expr[1], file, owner, line))
         when "try" then evaluate(expr[1], file, owner, line)&.then { it.kind == :instance ? unwrap(it) : it }
         when "map" then Value.new(:record, expr[1].filter_map { |key, held| [key[1], -> { evaluate(held, file, owner, line) }] if key&.first == "str" }.to_h)
-        when "list" then Value.new(:instance, "list", [evaluate(expr[1].compact.first, file, owner, line)], false)
+        when "list" then (typed(expr[2], file, owner) if Array(expr[2]).size > 1) || Value.new(:instance, "list", [evaluate(expr[1].compact.first, file, owner, line)], false)
         when "str" then Value.new(:instance, "str", [], true)
         end
+      end
+
+      # `require("./pay").charge()` uses a module without giving it a name.
+      def required(expr, file)
+        return unless expr[1] == %w[id require] && expr[2]&.first&.first == "str"
+
+        import, target = imports(file)["require@#{expr[2].first[1]}"]
+        import && imported(import, target)
       end
 
       def call_value(expr, file, owner, line)
@@ -561,7 +570,8 @@ module Codegraph
         return if fn.nil?
 
         callee = callee_of(expr, file, owner, line)
-        found = callee && returned(callee, fn[0] == "dot" ? fn[2] : (fn[1] if fn[0] == "id" && language.accessor_field(fn[1])))
+        found = overload_value(callee, expr[3]) if callee&.kind == :function
+        found ||= callee && returned(callee, fn[0] == "dot" ? fn[2] : (fn[1] if fn[0] == "id" && language.accessor_field(fn[1])))
         given = fn[0] == "id" ? fn[2] : (fn[3] if fn[0] == "dot")
         found = made(found, expr[2], given, file, owner, line) if callee&.kind == :class
         names = callee&.kind == :function && parameters_of(callee.entity)
@@ -571,12 +581,24 @@ module Codegraph
         asked_for(expr, file, owner) || passed_through(expr, file, owner, line)
       end
 
+      # Of several functions sharing a name, the one that takes every argument the call names.
+      def overload_value(callee, named)
+        return if named.blank? || callee.entity.defs.one?
+
+        fitting = callee.entity.defs.select { |_, raw| (named.keys.map(&:to_s) - Array(raw[:params]).pluck(:name)).empty? }
+        file, raw = fitting.first
+        typed(raw[:type], file, index_of(file, raw)) if fitting.one? && raw[:type]
+      end
+
       # `app(Orders::class)` and `GetRequiredService<Orders>()` return the class they name.
       def asked_for(expr, file, owner)
         fn = expr[1]
         return unless %w[id dot].include?(fn[0])
 
         name, types = fn[0] == "id" ? fn[1..] : fn[2..]
+        # Kotlin makes an object without `new`, so `Callbacks<Service>()` is a Callbacks.
+        return Value.new(:instance, name, types.map { typed(it, file, owner) }) if types && language.name == :kotlin && name.match?(/\A[A-Z]/)
+
         type = types&.one? ? types.first : class_argument(expr[2]&.first)
         made = type && typed(type, file, owner)
         made && MANY_OF.include?(name) ? Value.new(:instance, "list", [made]) : made
@@ -784,7 +806,8 @@ module Codegraph
         return @variables[variable] if @variables.key?(variable)
 
         @variables[variable] = nil
-        @variables[variable] = compute_variable(variable, file, owner)
+        # `{ one = new Item() }` tells what `one` is when the object doesn't.
+        @variables[variable] = compute_variable(variable, file, owner) || evaluate(variable[:fallback], file, owner, variable[:line])
       end
 
       def compute_variable(variable, file, owner)
@@ -897,14 +920,17 @@ module Codegraph
         return unless @extensions&.key?(name)
 
         names = value.entity ? lineage(value.entity).map(&:name) + external_bases(value.entity) : [short(value.ref)]
-        as_value(@extensions[name].find { |method| names.include?(extended(method)) } || @extensions[name].find { ANYTHING.match?(extended(it)) })
+        # An `ImmutableList` is also a `List` and a `Collection`.
+        collection = names.first[/(List|Set)\z/] if value.entity.nil?
+        names += [collection, "Collection", "Iterable"] if collection
+        as_value(@extensions[name].find { extended(it).intersect?(names) } || @extensions[name].find { |method| extended(method).any? { ANYTHING.match?(it) } })
       end
 
       # Projects kept side by side can extend the same type under the same name: the one the file imports wins.
       def closest_extension(found, name, file, owner)
         return found unless found.entity && @extensions&.fetch(name, nil)&.include?(found.entity)
 
-        rivals = @extensions[name].select { extended(it) == extended(found.entity) }
+        rivals = @extensions[name].select { extended(it).intersect?(extended(found.entity)) }
         return found if rivals.one?
 
         import, target = imports_ready(file)[name]
@@ -924,7 +950,12 @@ module Codegraph
         as_value(below.first) if below.one?
       end
 
-      def extended(method) = short(Array(method.fetch(:extends) || method.container.fetch(:extends)).first)
+      # One name can extend several types: `fun String.asText()` beside `fun Int.asText()`.
+      def extended(method)
+        types = method.defs.filter_map { |_, raw| raw[:extends] }
+        types << method.container.fetch(:extends) if types.empty?
+        types.map { short(Array(it).first) }
+      end
 
       # An extension's name says enough when nothing else in the project shares it.
       # Projects kept side by side often each have their own, so the nearest one wins.

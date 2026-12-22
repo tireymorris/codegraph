@@ -32,6 +32,9 @@ function type(node) {
 const typeIn = (node) => type(node && childOf(node, ...TYPES));
 const text = (node) => named(node).map((n) => (/text|content/.test(n.type) ? n.text : "*")).join("");
 
+// The grammar reads `items[0]` as a call whose arguments are in square brackets.
+const subscripted = (suffix) => suffix?.text.startsWith("[");
+
 function args(suffix, w) {
   const list = suffix && childOf(suffix, "value_arguments");
   const lambdas = suffix ? childrenOf(suffix, "lambda_literal") : [];
@@ -39,11 +42,14 @@ function args(suffix, w) {
   return [[...positional, ...lambdas.map((l) => spanOf(l))], kwargs];
 }
 
+// `@Field(key: "total")` puts labels and values side by side.
+const labelled = (node, w) => Object.fromEntries(childrenOf(node, "simple_identifier").filter((n) => n.nextSibling?.text === ":").map((n) => [n.text, w.expr(n.nextNamedSibling)]));
+
 function mods(node, w) {
   const list = childOf(node, "modifiers");
   const words = (list?.text ?? "").split(/\s+/);
   return {
-    decorators: list ? childrenOf(list, "attribute").map((a) => ["call", ["id", typeIn(a) ?? "attribute"], [], {}, w.line(a)]) : [],
+    decorators: list ? childrenOf(list, "attribute").map((a) => ["call", ["id", typeIn(a) ?? "attribute"], [], labelled(a, w), w.line(a)]) : [],
     visibility: words.includes("fileprivate") ? "private" : words.includes("open") ? "public" : visibilityIn(words, "internal"),
     static: words.includes("static") || words.includes("class") || undefined,
     override: words.includes("override") || undefined,
@@ -150,6 +156,10 @@ export default {
     switch_pattern: bindPattern,
     call_expression(node, w) {
       const [callee, suffix] = named(node);
+      if (subscripted(suffix)) {
+        if (callee.type === "navigation_expression") w.ref(w.expr(callee), node);
+        return false;
+      }
       const expr = w.expr(node);
       w.call(node, expr);
       if (callee.type === "navigation_expression") w.visit(field(callee, "target"));
@@ -187,6 +197,7 @@ export default {
     navigation_expression: (n, w) => ["dot", w.expr(field(n, "target")), field(field(n, "suffix"), "suffix")?.text],
     call_expression(n, w) {
       const [callee, suffix] = named(n);
+      if (subscripted(suffix)) return ["item", w.expr(callee)];
       return suffix && childOf(suffix, "value_arguments", "lambda_literal") ? callExpr(n, w.expr(callee), args(suffix, w)) : null;
     },
     user_type: (n) => ["type", type(n)],
@@ -196,6 +207,7 @@ export default {
     optional_chaining_expression: inside,
     tuple_expression: (n, w) => (named(n).length === 1 ? w.expr(named(n)[0]) : null),
     as_expression: (n) => ["type", typeIn(n)],
+    ternary_expression: (n, w) => w.expr(field(n, "if_true")) ?? w.expr(field(n, "if_false")),
     nil_coalescing_expression: (n, w) => w.expr(named(n)[0]),
     line_string_literal: (n) => ["str", text(n)],
     multi_line_string_literal: (n) => ["str", text(n)],

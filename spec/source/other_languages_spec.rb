@@ -1,7 +1,7 @@
 require_relative "../support/source_tree"
 
 RSpec.describe "Rust, Elixir, Lua and C" do
-  subject(:graph) { build_graph(sources) }
+  let(:graph) { build_graph(sources) }
 
   describe "Rust" do
     let(:sources) do
@@ -132,5 +132,11 @@ RSpec.describe "Rust, Elixir, Lua and C" do
     )
     expect(graph.out_edges("ex:Web.PageHTML.show", type: :calls).pluck(:to, :line)).to contain_exactly(["ex:Web.PageHTML.title", 4], ["ex:Web.PageHTML.total", 5])
     expect(graph.out_edges("view:lib/web/page_html/index.html.heex", type: :calls).pluck(:to)).to contain_exactly("ex:Web.PageHTML.footer", "ex:Web.PageHTML.total")
+  end
+
+  it "references the Swift property a subscript reads from a call's result" do
+    graph = build_graph("Shop.swift" => "struct Shop {\n  let items: [Int]\n}\nfunc load() -> Shop { fatalError() }\nfunc run() -> Int { load().items[0] }\n")
+
+    expect(graph.out_edges("swift:run", type: :references).pluck(:to)).to eq ["swift:Shop#items"]
   end
 end

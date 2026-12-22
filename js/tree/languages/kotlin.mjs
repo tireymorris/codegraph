@@ -83,6 +83,18 @@ function companion(node, w) {
   declareType(node, w);
 }
 
+// `by lazy { Item() }` holds what its lambda ends with.
+function delegated(node, w) {
+  const lambda = /^lazy\b/.test(node.text) && node.descendantsOfType("lambda_literal")[0];
+  return lambda ? w.expr(named(lambda).at(-1)) : ["item", w.expr(node)];
+}
+
+// `order.let { it.pay() }` gives its lambda the order itself, not something the order holds.
+function handsOverReceiver(lambda) {
+  const callee = named(lambda.parent.parent)[0];
+  return callee?.type === "navigation_expression" && ["let", "also"].includes(named(callee).at(-1).text);
+}
+
 export default {
   grammar: "@repomix/tree-sitter-wasms/out/tree-sitter-kotlin.wasm",
   on: {
@@ -129,6 +141,10 @@ export default {
         w.visit(body);
       });
     },
+    return_expression(node, w) {
+      w.returns(w.expr(named(node)[0]));
+      return false;
+    },
     parameter: () => {},
     secondary_constructor(node, w) {
       const index = w.def(node, "method", "constructor", { params: params(childOf(node, "function_value_parameters")) });
@@ -142,7 +158,7 @@ export default {
       const value = values.at(-1);
       if (variable) {
         const name = childOf(variable, "identifier").text;
-        const props = { type: typeIn(variable), value: delegate ? ["item", w.expr(named(delegate)[0])] : w.expr(value) };
+        const props = { type: typeIn(variable), value: delegate ? delegated(named(delegate)[0], w) : w.expr(value) };
         const owner = w.ownerDef();
         if (!owner || ["class", "interface", "enum"].includes(owner.kind)) w.def(node, owner ? "field" : "constant", name, { ...info, ...props });
         else w.local(name, props, node);
@@ -176,7 +192,8 @@ export default {
     lambda_literal(node, w) {
       const list = childOf(node, "lambda_parameters");
       const declared = list ? childrenOf(list, "variable_declaration").map((v) => ({ name: childOf(v, "identifier").text, type: typeIn(v) })) : [{ name: "it" }];
-      bindParams(declared, node, w);
+      if (handsOverReceiver(node) && declared.length === 1 && !declared[0].type) w.local(declared[0].name, { value: w.over }, node);
+      else bindParams(declared, node, w);
       const outer = w.over;
       w.over = null;
       named(node).filter((n) => n.id !== list?.id).forEach((n) => w.visit(n));

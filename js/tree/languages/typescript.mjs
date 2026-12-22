@@ -81,7 +81,7 @@ function bind(pattern, value, w, node, declared = null) {
     case "object_pattern":
       for (const part of named(pattern)) {
         if (part.type === "shorthand_property_identifier_pattern") bindPart(part.text, part.text, value, w, node, declared);
-        else if (part.type === "object_assignment_pattern") bindPart(field(part, "left").text, field(part, "left").text, value, w, node, declared);
+        else if (part.type === "object_assignment_pattern") bindPart(field(part, "left").text, field(part, "left").text, value, w, node, declared, w.expr(field(part, "right")));
         else if (part.type === "pair_pattern") {
           const key = keyOf(field(part, "key"));
           const target = field(part, "value");
@@ -98,9 +98,9 @@ function bind(pattern, value, w, node, declared = null) {
   }
 }
 
-function bindPart(name, key, value, w, node, declared) {
+function bindPart(name, key, value, w, node, declared, fallback) {
   const read = declared ? ["dot", ["type", declared], key] : value && ["dot", value, key];
-  w.local(name, { value: read }, node);
+  w.local(name, { value: read, fallback }, node);
   if (read) w.ref(read, node);
 }
 
@@ -268,7 +268,7 @@ function declare(node, w) {
 function invoke(node, w) {
   const fnNode = field(node, "function") ?? field(node, "constructor");
   const path = required(node);
-  if (path) return w.import({ name: `require@${w.line(node)}`, module: path, whole: true }, node);
+  if (path) return w.import({ name: `require@${path}`, module: path, whole: true }, node);
   if (fnNode.type === "import") {
     const target = named(field(node, "arguments"))[0];
     if (target?.type === "string") w.import({ name: `import@${w.line(node)}`, module: text(target) }, node);

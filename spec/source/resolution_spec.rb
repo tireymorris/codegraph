@@ -1,11 +1,6 @@
-# frozen_string_literal: true
-
-require "spec_helper"
-require "support/source_tree"
+require_relative "../support/source_tree"
 
 RSpec.describe "Working out what a call means" do
-  include SourceTree
-
   attr_reader :graph
 
   def callees(from, files)
@@ -38,10 +33,12 @@ RSpec.describe "Working out what a call means" do
     expect(callees("ex:Shop.App.run", files)).to eq ["ex:Shop.Auth.TOTP.enable"]
   end
 
-  it "gives a container lookup the class it was asked for" do
+  it "gives a Laravel container lookup the class it was asked for" do
     php = { "Tokens.php" => "<?php\nnamespace App;\nclass Tokens { public function make() {} }\n", "Run.php" => "<?php\nnamespace App;\nclass Run { public function go() { app(Tokens::class)->make(); } }\n" }
     expect(callees("php:App\\Run#go", php)).to eq ["php:App\\Tokens#make"]
+  end
 
+  it "gives a .NET service lookup the class it was asked for" do
     cs = { "Tokens.cs" => "namespace App;\npublic class Tokens { public void Make() { } }\n", "Run.cs" => "namespace App;\npublic class Run { public void Go(IServiceProvider all) { all.GetRequiredService<Tokens>().Make(); } }\n" }
     expect(callees("cs:App.Run#Go", cs)).to eq ["cs:App.Tokens#Make"]
   end
@@ -198,6 +195,63 @@ RSpec.describe "Working out what a call means" do
     expect(callees("kt:app.run", files)).to include "kt:app.orEmpty"
   end
 
+  it "finds a Kotlin extension written for several types" do
+    files = { "Shop.kt" => <<~KOTLIN }
+      package app
+      fun String.asText() = 1
+      fun Int.asText() = 2
+      fun run(id: Int) = id.asText()
+    KOTLIN
+    expect(callees("kt:app.run", files)).to include "kt:app.asText"
+  end
+
+  it "finds a Kotlin extension on every collection from a list" do
+    files = { "Shop.kt" => <<~KOTLIN }
+      package app
+      fun <T> Collection<T>.style() = 1
+      fun run(items: List<String>) = items.style()
+    KOTLIN
+    expect(callees("kt:app.run", files)).to include "kt:app.style"
+  end
+
+  it "finds a Kotlin extension on a library class made with a type argument" do
+    files = { "Shop.kt" => <<~KOTLIN }
+      package app
+      import lib.Callbacks
+      interface Service
+      fun <T : Service> Callbacks<T>.each() = 1
+      fun run() {
+        val all = Callbacks<Service>()
+        all.each()
+      }
+    KOTLIN
+    expect(callees("kt:app.run", files)).to include "kt:app.each"
+  end
+
+  it "tells Kotlin overloads apart by the arguments a call names" do
+    files = { "Shop.kt" => <<~KOTLIN }
+      package app
+      class Item {
+        fun pay() = 1
+      }
+      class Page
+      class Tree
+      fun Page.walk(a: Int): List<Item> = TODO()
+      fun Tree.walk(a: Int, depth: Int): Item = TODO()
+      fun run() = findTree().walk(a = 1, depth = 2).pay()
+    KOTLIN
+    expect(callees("kt:app.run", files)).to include "kt:app.Item#pay"
+  end
+
+  it "finds a Kotlin list extension from an immutable list" do
+    files = { "Shop.kt" => <<~KOTLIN }
+      package app
+      fun List<String>.style() = 1
+      fun run(items: ImmutableList<String>) = items.style()
+    KOTLIN
+    expect(callees("kt:app.run", files)).to include "kt:app.style"
+  end
+
   it "follows a call to what a Scala self type promises" do
     files = {
       "Orders.scala" => "package shop\n\nclass Empty\ntrait Orders {\n  def find(id: Int): Int = id\n}\ntrait Users {\n  def getUser(id: Int): Int = id\n}\n",
@@ -258,14 +312,19 @@ RSpec.describe "Working out what a call means" do
   end
 
   it "doesn't call a GoogleTest test unused" do
-    build = build_graph("util/hash_test.cc" => "int lost() { return 1; }\nTEST(Hash, Signed) { }\n", "util/more.cc" => "int gone() { return 1; }\n")
-    expect(Codegraph::Query.new(build).unused(kind: "function")).to include("cpp:gone").and(satisfy { !it.include?("Hash_Signed_Test") })
+    unused = Codegraph::Query.new(build_graph("util/hash_test.cc" => "int lost() { return 1; }\nTEST(Hash, Signed) { }\n", "util/more.cc" => "int gone() { return 1; }\n")).unused(kind: "function")
+
+    expect(unused).to include("cpp:gone")
+    expect(unused).not_to include("Hash_Signed_Test")
   end
 
   it "keeps to the Kotlin extension a file imports by name" do
     extension = ->(space) { "package #{space}\n\nfun String.shout(): String = uppercase()\n" }
     files = { "a/Text.kt" => extension["a"], "b/Text.kt" => extension["b"], "b/App.kt" => "package b\n\nimport a.shout\n\nfun run(name: String) = name.shout()\n" }
-    expect(callees("kt:b.run", files)).to include("kt:a.shout").and(satisfy { !it.include?("kt:b.shout") })
+    found = callees("kt:b.run", files)
+
+    expect(found).to include("kt:a.shout")
+    expect(found).not_to include("kt:b.shout")
   end
 
   it "knows what a Java method returns when it's told the class" do

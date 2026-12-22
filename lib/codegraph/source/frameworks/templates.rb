@@ -118,7 +118,7 @@ module Codegraph
 
           name = site.args.compact.first(3).lazy.filter_map { |arg| text(arg, site.file, site.owner) if arg.first == "str" }.first
           name ||= site.options.values_at(:template_name, :name, :template).filter_map { text(it, site.file, site.owner) }.first
-          target = template(name, site.file) || phoenix(site) or return
+          target = phoenix(site) || template(name, site.file) or return
           @graph.add_edge(from(site), node(target), :renders, file: site.file, line: site.line)
         end
 

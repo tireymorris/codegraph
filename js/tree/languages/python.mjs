@@ -136,6 +136,17 @@ export default {
       if (field(node, "left").type !== "identifier") w.visit(field(node, "left"));
       w.visit(right);
     },
+    except_clause(node, w) {
+      const caught = childOf(node, "as_pattern");
+      const name = caught && named(field(caught, "alias"))[0]?.text;
+      if (name) w.local(name, { type: type(named(caught)[0]) }, node);
+      return false;
+    },
+    named_expression(node, w) {
+      const value = field(node, "value");
+      w.local(field(node, "name").text, { value: w.expr(value) }, node);
+      w.visit(value);
+    },
     for_statement(node, w) {
       bindEach(node, w);
       w.children(node);
@@ -176,6 +187,7 @@ export default {
     },
     await: inside,
     parenthesized_expression: inside,
+    named_expression: (n, w) => w.expr(field(n, "value")),
     subscript: (n, w) => ["item", w.expr(field(n, "value"))],
     string: (n) => ["str", text(n)],
     concatenated_string: (n) => ["str", childrenOf(n, "string").map(text).join("")],

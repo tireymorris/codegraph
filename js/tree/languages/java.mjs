@@ -48,7 +48,8 @@ const params = (node, w) =>
     .filter((p) => ["formal_parameter", "spread_parameter"].includes(p.type))
     .map((p) => ({
       name: (field(p, "name") ?? field(childOf(p, "variable_declarator") ?? p, "name"))?.text,
-      type: type(field(p, "type") ?? named(p).find((n) => type(n))),
+      type: p.type === "spread_parameter" ? ["[]", type(named(p).find((n) => type(n)))].filter(Boolean) : type(field(p, "type")),
+      rest: p.type === "spread_parameter" || undefined,
       decorators: childOf(p, "modifiers") ? childrenOf(childOf(p, "modifiers"), "annotation", "marker_annotation").map((m) => annotation(m, w)) : [],
     }));
 
@@ -192,7 +193,10 @@ export default {
       if (name) w.ref(["dot", w.expr(on) ?? ["type", type(on)], name.text], node);
       else w.typeRef(type(on) ?? on?.text, node);
     },
-    return_statement: () => false,
+    return_statement(node, w) {
+      w.returns(w.expr(named(node)[0]));
+      return false;
+    },
     field_access: useChain,
     identifier: useChain,
     type_identifier: (node, w) => w.typeRef(type(node), node),

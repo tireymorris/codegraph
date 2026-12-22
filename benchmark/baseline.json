@@ -1,6 +1,6 @@
 {
   "bitwarden-android": {
-    "seconds": 19.2,
+    "seconds": 18.5,
     "nodes": {
       "class": 5468,
       "column": 47,
@@ -25,8 +25,8 @@
     "links": {
       "alias_of": 2,
       "backed_by": 9,
-      "calls exact": 77680,
-      "calls inferred": 5352,
+      "calls exact": 77788,
+      "calls inferred": 5505,
       "calls_unresolved": 124,
       "contains": 30989,
       "exports": 42,
@@ -37,9 +37,9 @@
       "instantiates exact": 3,
       "maps_to_column": 47,
       "overrides": 1029,
-      "references": 180623
+      "references": 180940
     },
-    "digest": "ecbfe096",
+    "digest": "577491e0",
     "tools": {
       "calls": 1633,
       "problems": []
@@ -1201,9 +1201,9 @@
       "inherits": 1804,
       "instantiates": 331,
       "overrides": 111,
-      "references": 7210
+      "references": 7213
     },
-    "digest": "755b0fbb",
+    "digest": "81e1d5f1",
     "tools": {
       "calls": 853,
       "problems": []
