@@ -44,10 +44,6 @@ module Codegraph
 
       def uses?(pattern) = @program.facts.each_value.any? { |data| data[:imports].any? { it[:module]&.match?(pattern) } }
 
-      def files_using(pattern)
-        @program.facts.select { |_, data| data[:imports].any? { it[:module]&.match?(pattern) } }.keys.to_set
-      end
-
       def entities = @program.entities.each_value
 
       def types = @types ||= entities.select { it.type? && !TEST_FILE.match?(it.file) }

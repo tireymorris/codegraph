@@ -239,6 +239,12 @@ module Codegraph
       end
 
       def ivar_types(ctx, name)
+        return [] unless @ivar_types.dig([ctx.owner, ctx.singleton], name)
+
+        (@ivar_memo ||= {})[[ctx.owner, ctx.singleton, ctx.described, name, @depth]] ||= assigned_types(ctx, name)
+      end
+
+      def assigned_types(ctx, name)
         (@ivar_types.dig([ctx.owner, ctx.singleton], name) || []).filter_map do |expr, file, scope|
           type, confidence = resolve(expr, Ctx.new(file:, scope:, owner: ctx.owner, singleton: ctx.singleton, described: ctx.described))
           [type, confidence] if type

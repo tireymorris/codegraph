@@ -21,4 +21,19 @@ RSpec.describe "Projects that aren't Rails" do
     graph = build_graph("config/application.rb" => "", "app/views/layouts/a.html.erb" => "<%= vite_stylesheet_tag 'admin.scss' %>\n", "app/javascript/entrypoints/admin.scss" => "", "app/javascript/entrypoints/a.js" => "")
     expect(graph.edges.reject { graph.node?(it[:to]) }).to eq []
   end
+
+  it "follows a method sent by a name a constant lists" do
+    graph = build_graph(
+      "query.rb" => "class Query\n  def search = 1\n  def stats = 2\n  def other = 3\n  private\n  def hidden = 4\nend\n",
+      "server.rb" => "class Server\n  TOOLS = [[\"search\", \"Find\"], [\"stats\", \"Count\"], [\"hidden\", \"No\"]]\n  def initialize = @query = Query.new\n  def call(name) = @query.public_send(name)\n  def label = \"other\"\nend\n"
+    )
+    expect(graph.out_edges("rb:Server#call", type: :dispatches).pluck(:to)).to contain_exactly("rb:Query#search", "rb:Query#stats")
+  end
+
+  it "doesn't call the methods a parser's visitor runs unused" do
+    graph = build_graph("names.rb" => "class Names < Prism::Visitor\n  def visit_call_node(node) = super\n  def forgotten = 1\nend\nclass Plain\n  def visit_shop = 1\nend\n")
+    unused = Codegraph::Query.new(graph).unused
+    expect(unused).to include("Names#forgotten", "Plain#visit_shop")
+    expect(unused).not_to include "visit_call_node"
+  end
 end

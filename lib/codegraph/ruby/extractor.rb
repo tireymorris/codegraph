@@ -77,7 +77,7 @@ module Codegraph
         @facts = {
           file:, scopes: [{ id: ROOT, kind: :root, path: nil, parent: nil, line: 1 }],
           methods: [], mixins: [], consts: [], dsl: [], calls: [], refs: [], ivars: [], strings: [], i18n_wrappers: [], factories: [],
-          words: {}, errors: []
+          words: {}, listed: [], errors: []
         }
         @visibility = {}
       end
@@ -338,7 +338,17 @@ module Codegraph
         visit_children(node, ctx) unless node.read_name == :ignored_columns
       end
 
+      def listed_names(node)
+        case node
+        when Prism::SymbolNode, Prism::StringNode then [node.unescaped.scrub]
+        when Prism::ArrayNode, Prism::HashNode, Prism::AssocNode then node.compact_child_nodes.flat_map { listed_names(it) }
+        when Prism::CallNode then node.receiver ? listed_names(node.receiver) : []
+        else []
+        end
+      end
+
       def visit_const_write(node, ctx)
+        @facts[:listed].concat(listed_names(node.value).grep(/\A[a-z_]\w*[?!]?\z/))
         name = node.is_a?(Prism::ConstantWriteNode) ? node.name.to_s : const_path(node.target)
         value = node.value
         class_like = class_constructor(value)

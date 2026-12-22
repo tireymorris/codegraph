@@ -103,8 +103,6 @@ module Codegraph
         end
       end
 
-      def descendants(qname) = @decls.keys.select { |other| other != qname && ancestors(other).include?(qname) }
-
       def lookup(qname, name, singleton:, after: nil)
         chain = singleton ? singleton_ancestors(qname) : ancestors(qname).map { [it, :instance] }
         chain = chain.drop(chain.index(after) + 1) if after && chain.index(after)

@@ -88,13 +88,6 @@ module Codegraph
         as_value(found) if found && !found.type?
       end
 
-      def subtypes(entity)
-        @subtypes ||= types.each_with_object(Hash.new { |hash, key| hash[key] = [] }) do |type, index|
-          type.bases.each { index[it] << type if it.is_a?(Entity) }
-        end
-        @subtypes.fetch(entity, [])
-      end
-
       # The class, then its bases, nearest first.
       def lineage(entity)
         @lineage ||= {}
@@ -254,22 +247,6 @@ module Codegraph
       def short(name) = name.to_s.split(/[.\\]|::/).last.to_s
 
       def imports(file) = @imports[file]
-
-      # The statement a call's literal argument or decorator belongs to, as plain Ruby: strings, lists, hashes and names.
-      def literal(expr)
-        case expr&.first
-        when "str" then expr[1]
-        when "list" then expr[1].map { literal(it) }
-        when "map" then expr[1].to_h { |key, value| [literal(key), literal(value)] }
-        when "join" then expr[1].map { literal(it) }.then do |parts|
-          if parts.all?(Array)
-            parts.flatten(1)
-          else
-            parts.map { it.is_a?(String) ? it : "*" }.join
-          end
-        end
-        end
-      end
 
       def name_of(expr)
         case expr&.first

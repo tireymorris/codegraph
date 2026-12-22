@@ -35,6 +35,8 @@ module Codegraph
         "ActiveModel::EachValidator" => %w[validate_each check_validity!],
         "ActiveModel::Validator" => %w[validate]
       }.freeze
+      # Methods a library's tree walker calls by the kind of node it meets.
+      HOOKS = { /(\A|::)Visitor\z/ => /\Avisit_/, /\ARuboCop::Cop::(Base|Cop)\z/ => /\A(on|after)_/, /\AParser::AST::Processor\z/ => /\Aon_/ }.freeze
 
       def initialize(graph)
         @graph = graph
@@ -47,7 +49,7 @@ module Codegraph
         return true if RUBY_METHODS.include?(name)
 
         case node[:kind]
-        when :method then public_api?(node) || METHODS.include?(name) || member?(node[:props][:owner], name)
+        when :method then public_api?(node) || METHODS.include?(name) || member?(node[:props][:owner], name) || hook?(node[:props][:owner], name)
         when :constant then member?(*name.rpartition("::").values_at(0, 2))
         when :class then ancestor_names(node).intersect?(DISCOVERED_ANCESTORS) || enumerated?(node) || constantized?(node)
         when :module then namespace?(node) || name.end_with?("::ClassMethods")
@@ -79,6 +81,11 @@ module Codegraph
       def member?(owner, name)
         klass = @graph.node("rb:#{owner}")
         klass && MEMBERS.any? { |ancestor, members| members.include?(name) && ancestor_names(klass).include?(ancestor) }
+      end
+
+      def hook?(owner, name)
+        parents = HOOKS.filter_map { |parent, method| parent if name.match?(method) }
+        parents.any? && (klass = @graph.node("rb:#{owner}")) && ancestor_names(klass).any? { |ancestor| parents.any? { ancestor.match?(it) } }
       end
 
       # `Base.descendants` reaches every subclass.

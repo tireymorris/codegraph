@@ -171,8 +171,6 @@ module Codegraph
 
         def member_scope = "#{path}/:#{param}"
 
-        def shallow_scope = member_scope
-
         def new_scope(new_path) = "#{path}/#{new_path}"
 
         def nested_param = :"#{singular}_#{param}"

@@ -63,7 +63,6 @@ module Codegraph
           end
         end
         @program.instance_variable_set(:@lineage, {})
-        @program.instance_variable_set(:@subtypes, nil)
       end
 
       def required(interface)

@@ -248,6 +248,19 @@ module Codegraph
         @graph.add_edge(caller_id(file, ref[:scope], ref[:method], line: ref[:line]), ensure_const_node(qname), :references, file:, line: ref[:line], via: ref[:string] ? "string" : nil)
       end
 
+      # `query.public_send(name)` reaches the methods a constant in the same file lists.
+      def emit_dynamic_send(from, type, call, file, facts)
+        mark_dynamic_send(type, call)
+        return unless type && %i[instance singleton].include?(type[0]) && call[:receiver] != [:self]
+
+        facts[:listed].uniq.each do |word|
+          method = bind(type, word)
+          next unless method && method[:owner] == type[1] && method[:visibility] == :public
+
+          @graph.add_edge(from, @program.method_id(method[:owner], method[:side], method[:name]), :dispatches, file:, line: call[:line], confidence: :heuristic, via: call[:via], receiver: type[1])
+        end
+      end
+
       def mark_dynamic_send(type, call)
         node = type && @graph.node("rb:#{type[1]}")
         node[:props][:dynamic_send] = [node[:props][:dynamic_send], call[:via] == "public_send" ? :public : :any].compact.min_by { it == :any ? 0 : 1 } if node
@@ -288,7 +301,7 @@ module Codegraph
         return if call[:receiver] == [:self] && ctx.lets&.call(name)
 
         type, confidence = @types.resolve(call[:receiver], ctx)
-        return mark_dynamic_send(type, call) if name == Extractor::DYNAMIC_SEND
+        return emit_dynamic_send(from, type, call, file, facts) if name == Extractor::DYNAMIC_SEND
         return emit_runtime_const(from, type, name, call, file) if name.start_with?("::")
 
         mark_enumerated(type) if %w[descendants subclasses].include?(name) && !in_spec?(file, call[:scope])
