@@ -221,8 +221,8 @@ module Codegraph
       depth.to_i.times do |level|
         next_frontier = []
         frontier.each do |id|
-          @graph.in_edges(id).each do |edge|
-            next unless (IMPACT_EDGES.include?(edge[:type]) || edge[:to].start_with?("name:")) && !seen.key?(edge[:from])
+          dependents(id).each do |edge|
+            next if seen.key?(edge[:from])
 
             seen[edge[:from]] = level + 1
             next_frontier << edge[:from]
@@ -468,6 +468,14 @@ module Codegraph
       else []
       end
     end
+
+    def dependents(id)
+      node = @graph.node(id)
+      found = @graph.in_edges(id).select { IMPACT_EDGES.include?(it[:type]) || edge_to_name?(it) }
+      node ? found | incoming_usages(node).select { IMPACT_EDGES.include?(it[:type]) } : found
+    end
+
+    def edge_to_name?(edge) = edge[:to].start_with?("name:")
 
     def usages_with_parts(node)
       own = incoming_usages(node).reject { it[:type] == :maps_to_column }

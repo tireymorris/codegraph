@@ -59,6 +59,8 @@ module Codegraph
         end
 
         def bare(function)
+          return if function.defs.any? { |_, raw| Array(raw[:decorators]).any? { @program.name_of(it[1]).to_s.match?(/\Acase\b/) } }
+
           marks(function).each do |name, args, options, line|
             next documented(function, args, options, line) if name == "path" && options[:path]
 

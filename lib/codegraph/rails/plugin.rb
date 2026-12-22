@@ -16,17 +16,20 @@ module Codegraph
   module Rails
     class Plugin
       RUBY_GLOB = "{app,lib,config,spec,test,exe,bin}/**/*.{rb,rake,jbuilder}"
-      WATCH_GLOBS = [RUBY_GLOB, "app/views/**/*.{erb,builder,js,html}", "db/schema.rb", Locales::GLOB, ConfigFiles::YAML_GLOB].freeze
+      IGNORED = %r{(\A|/)(vendor|node_modules|tmp|coverage|\.\w[^/]*)/}
+      WATCH_GLOBS = ["app/views/**/*.{erb,builder,js,html}", "db/schema.rb", Locales::GLOB, ConfigFiles::YAML_GLOB].freeze
 
       def initialize(root:, cache_dir:)
         @root = root
         @cache = FactCache.new(File.join(cache_dir, "ruby_facts.bin"))
       end
 
-      def watched_files = [*WATCH_GLOBS.flat_map { Dir[it] }, *executables]
+      def watched_files = [*ruby_files, *WATCH_GLOBS.flat_map { Dir[it] }, *executables]
 
       def index(graph)
         facts = self.facts
+        return if facts.empty?
+
         views = Views.new(root: @root)
         Ruby::Linker.new(facts, graph:, schema: Schema.new(root: @root), routes: Routes.new(root: @root).routes, views:).link
       end
@@ -37,14 +40,16 @@ module Codegraph
       end
 
       private
+      def ruby_files = File.exist?("config/application.rb") ? Dir[RUBY_GLOB] : Dir["**/*.{rb,rake,jbuilder}"].grep_v(IGNORED)
+
       def executables = Dir["{exe,bin}/*"].select { File.file?(it) && File.extname(it).empty? && File.open(it, &:gets).to_s.match?(/\A#!.*ruby/) }
 
       def facts
         views = Views.new(root: @root)
         helpers = Dir["app/helpers/**/*.rb"].map { it.delete_prefix("app/helpers/").delete_suffix(".rb").camelize }
-        sources = [*Dir[RUBY_GLOB], *executables].index_with { |file| -> { File.read(file) } }
+        sources = [*ruby_files, *executables].index_with { |file| -> { File.read(file) } }
         views.files.each { |file| sources[file] = -> { views.to_ruby(File.read(file)) } }
-        sources[Views::CONTEXT_FILE] = -> { views.context_source(helpers) }
+        sources[Views::CONTEXT_FILE] = -> { views.context_source(helpers) } if sources.any?
         @cache.fetch(sources.transform_values(&:call)) do |stale|
           stale.to_h { |file, source| [file, Ruby::Extractor.extract(source, file:, view: file.start_with?("app/views/"))] }
         end

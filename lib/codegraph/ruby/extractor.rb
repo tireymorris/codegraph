@@ -100,7 +100,7 @@ module Codegraph
 
       # Column names also turn up as bare symbols (permit lists, dashboards) and inside SQL strings.
       def visit_word(node, _ctx)
-        words = node.is_a?(Prism::SymbolNode) ? [node.unescaped] : node.unescaped.scrub.scan(/\A\w+\z|[a-z]+(?:_[a-z0-9]+)+/)
+        words = node.is_a?(Prism::SymbolNode) ? [node.unescaped.scrub] : node.unescaped.scrub.scan(/\A\w+\z|[a-z]+(?:_[a-z0-9]+)+/)
         words.each { @facts[:words][it] ||= node.location.start_line }
       end
 
@@ -109,7 +109,7 @@ module Codegraph
       # Dotted literals may be translation keys passed around as data; the linker keeps only defined keys.
       def visit_string(node, ctx)
         visit_word(node, ctx)
-        value = node.unescaped
+        value = node.unescaped.scrub
         return unless value.valid_encoding?
 
         record_script_routes(node, ctx) if ctx.view
@@ -123,7 +123,7 @@ module Codegraph
 
       # js-routes puts every path helper on a global `Routes` for scripts in templates.
       def record_script_routes(node, ctx)
-        node.unescaped.each_line.with_index do |line, index|
+        node.unescaped.scrub.each_line.with_index do |line, index|
           line.scan(/\bRoutes\.(\w+_(?:path|url))\b/) { |(name)| @facts[:calls] << call_fact(name, [:self], node, ctx).merge(line: node.location.start_line + index) }
         end
       end
@@ -168,7 +168,7 @@ module Codegraph
         visit(node.body, body_ctx)
         @facts[:methods][index][:returns] = return_type(node.body, body_ctx)
         prefix = node.body&.child_nodes&.last if node.name == :table_name_prefix
-        @facts[:dsl] << { scope: ctx.scope, name: "table_name_prefix=", args: [prefix.unescaped], line: node.location.start_line } if prefix.is_a?(Prism::StringNode)
+        @facts[:dsl] << { scope: ctx.scope, name: "table_name_prefix=", args: [prefix.unescaped.scrub], line: node.location.start_line } if prefix.is_a?(Prism::StringNode)
         node.name
       end
 
@@ -193,7 +193,7 @@ module Codegraph
 
         if block.is_a?(Prism::BlockArgumentNode)
           sym = block.expression
-          record_raw_call(sym.unescaped, [:elem, type_of(node.receiver, ctx) || [:self]], node, ctx) if sym.is_a?(Prism::SymbolNode)
+          record_raw_call(sym.unescaped.scrub, [:elem, type_of(node.receiver, ctx) || [:self]], node, ctx) if sym.is_a?(Prism::SymbolNode)
           return visit(block, ctx)
         end
 
@@ -244,7 +244,7 @@ module Codegraph
             line: node.location.start_line, end_line: node.location.end_line, block: !node.block.nil?, sclass: ctx.sclass,
             visibility: current_visibility(ctx, false), loop: (loop_names(args.first, ctx) if name == :define_method)
           }
-          record_string(:layout, args.first.unescaped, node, ctx) if name == :layout && args.first.is_a?(Prism::StringNode)
+          record_string(:layout, args.first.unescaped.scrub, node, ctx) if name == :layout && args.first.is_a?(Prism::StringNode)
           record_raw_call(name.to_s, [:self], node, ctx, columns: column_args(node, args, ctx))
           args.each { visit(it, ctx) }
           visit_call_block(node, ctx.with(method_index: nil))
@@ -282,7 +282,7 @@ module Codegraph
       end
 
       def attr_names(node)
-        names = (node.arguments&.arguments || []).grep(Prism::SymbolNode).map(&:unescaped)
+        names = (node.arguments&.arguments || []).grep(Prism::SymbolNode).map { it.unescaped.scrub }
         readers = node.name == :attr_writer ? [] : names
         readers + (node.name == :attr_reader ? [] : names.map { "#{it}=" })
       end
@@ -297,7 +297,7 @@ module Codegraph
 
       def visit_let(node, ctx)
         args = node.arguments&.arguments || []
-        name = args.first.is_a?(Prism::SymbolNode) ? args.first.unescaped : "subject"
+        name = args.first.is_a?(Prism::SymbolNode) ? args.first.unescaped.scrub : "subject"
         body = node.block.is_a?(Prism::BlockNode) ? node.block.body : nil
         index = @facts[:methods].size
         @facts[:methods] << {
@@ -395,13 +395,13 @@ module Codegraph
         receiver = node.receiver ? type_of(node.receiver, ctx) : [:self]
         args = node.arguments&.arguments || []
         if SEND_METHODS.include?(node.name) && args.first.is_a?(Prism::SymbolNode)
-          record_raw_call(args.first.unescaped, receiver, node, ctx, via: name)
+          record_raw_call(args.first.unescaped.scrub, receiver, node, ctx, via: name)
         elsif SEND_METHODS.include?(node.name) && args.first.is_a?(Prism::LocalVariableReadNode) && (symbols = ctx.symbol_params&.[](args.first.name.to_s))
           symbols.each { record_raw_call(it, receiver, node, ctx, via: name) }
         elsif SEND_METHODS.include?(node.name) && args.first && !args.first.is_a?(Prism::StringNode)
           record_raw_call(DYNAMIC_SEND, receiver, node, ctx, via: name)
         elsif node.name == :method && args.first.is_a?(Prism::SymbolNode)
-          record_raw_call(args.first.unescaped, receiver, node, ctx, via: "method")
+          record_raw_call(args.first.unescaped.scrub, receiver, node, ctx, via: "method")
         end
         record_raw_call("new", type_of(args.first, ctx), node, ctx, via: "raise") if node.name == :raise && args.first && const_path(args.first)
         record_strings(node, args, ctx)
@@ -416,9 +416,9 @@ module Codegraph
       def visit_runner(node, ctx)
         arg = node.arguments.arguments.first
         code = if arg.is_a?(Prism::StringNode)
-                 arg.unescaped
+                 arg.unescaped.scrub
                else
-                 arg.parts.map { it.is_a?(Prism::StringNode) ? it.unescaped : "nil" }.join
+                 arg.parts.map { it.is_a?(Prism::StringNode) ? it.unescaped.scrub : "nil" }.join
                end
         padded = ("\n" * (node.location.start_line - 1)) + code
         visit(Prism.parse(padded).value, ctx)
@@ -429,18 +429,18 @@ module Codegraph
 
       def record_class_name_strings(args, ctx)
         args.filter_map do |arg|
-          next unless arg.is_a?(Prism::StringNode) && arg.unescaped.match?(CLASS_NAME)
+          next unless arg.is_a?(Prism::StringNode) && arg.unescaped.scrub.match?(CLASS_NAME)
 
-          @facts[:refs] << { scope: ctx.scope, method: ctx.method_index, const: { path: arg.unescaped, scope: ROOT }, line: arg.location.start_line, string: true } unless arg.unescaped.include?("::")
-          arg.unescaped
+          @facts[:refs] << { scope: ctx.scope, method: ctx.method_index, const: { path: arg.unescaped.scrub, scope: ROOT }, line: arg.location.start_line, string: true } unless arg.unescaped.scrub.include?("::")
+          arg.unescaped.scrub
         end
       end
 
       def policy_args(node, args, ctx)
         return unless node.receiver.nil? && %i[authorize policy policy_scope].include?(node.name) && args.first
 
-        query = args[1].is_a?(Prism::SymbolNode) ? args[1].unescaped : nil
-        { record: type_of(args.first, ctx), headless: (args.first.unescaped if args.first.is_a?(Prism::SymbolNode)), query:, action: ctx.method_index && @facts[:methods][ctx.method_index][:name] }
+        query = args[1].is_a?(Prism::SymbolNode) ? args[1].unescaped.scrub : nil
+        { record: type_of(args.first, ctx), headless: (args.first.unescaped.scrub if args.first.is_a?(Prism::SymbolNode)), query:, action: ctx.method_index && @facts[:methods][ctx.method_index][:name] }
       end
 
       def column_args(node, args, _ctx)
@@ -448,9 +448,9 @@ module Codegraph
 
         keys = args.flat_map do |arg|
           case arg
-          when Prism::SymbolNode then [arg.unescaped]
+          when Prism::SymbolNode then [arg.unescaped.scrub]
           when Prism::KeywordHashNode, Prism::HashNode
-            arg.elements.filter_map { it.key.unescaped if it.is_a?(Prism::AssocNode) && it.key.is_a?(Prism::SymbolNode) }
+            arg.elements.filter_map { it.key.unescaped.scrub if it.is_a?(Prism::AssocNode) && it.key.is_a?(Prism::SymbolNode) }
           else []
           end
         end
@@ -488,13 +488,13 @@ module Codegraph
         return unless items
 
         position = parts.index(variables.first)
-        { items:, prefix: texts.first(position).map(&:unescaped).join, suffix: texts.drop(position).map(&:unescaped).join }
+        { items:, prefix: texts.first(position).map { it.unescaped.scrub }.join, suffix: texts.drop(position).map { it.unescaped.scrub }.join }
       end
 
       # `%i[a b]`, `[:a, :b].freeze`, or a constant in this file holding one — names a block parameter can take.
       def symbol_list(node)
         case node
-        when Prism::ArrayNode then node.elements.all?(Prism::SymbolNode) ? node.elements.map(&:unescaped) : nil
+        when Prism::ArrayNode then node.elements.all?(Prism::SymbolNode) ? node.elements.map { it.unescaped.scrub } : nil
         when Prism::CallNode then node.name == :freeze && node.receiver ? symbol_list(node.receiver) : nil
         when Prism::ConstantReadNode then @const_symbols&.[](node.name.to_s)
         end
@@ -508,7 +508,7 @@ module Codegraph
       def record_i18n(node, args, ctx)
         args = [local_string(args.first, ctx), *args.drop(1)] if args.first.is_a?(Prism::LocalVariableReadNode)
         options = args.grep(Prism::KeywordHashNode).flat_map(&:elements).grep(Prism::AssocNode)
-        scope = options.find { it.key.is_a?(Prism::SymbolNode) && it.key.unescaped == "scope" }&.value
+        scope = options.find { it.key.is_a?(Prism::SymbolNode) && it.key.unescaped.scrub == "scope" }&.value
         keys = i18n_patterns(args.first, ctx)
         keys = ["*"] if keys.empty? && scope
         return if keys.empty?
@@ -542,8 +542,8 @@ module Codegraph
           return unless holes.one? && param_read?(holes.first, param)
 
           at = arg.parts.index(holes.first)
-          prefix += arg.parts[0...at].map(&:unescaped).join
-          suffix = arg.parts[(at + 1)..].map(&:unescaped).join
+          prefix += arg.parts[0...at].map { it.unescaped.scrub }.join
+          suffix = arg.parts[(at + 1)..].map { it.unescaped.scrub }.join
         elsif !param_read?(arg, param)
           return
         end
@@ -567,7 +567,7 @@ module Codegraph
         when Prism::IfNode then [node.statements&.body&.last, node.subsequent&.then { it.is_a?(Prism::ElseNode) ? it.statements&.body&.last : it }].flat_map { i18n_patterns(it, ctx) }
         when Prism::OrNode then i18n_patterns(node.left, ctx) + i18n_patterns(node.right, ctx)
         when Prism::InterpolatedStringNode, Prism::InterpolatedSymbolNode
-          [node.parts.map { |part| part.is_a?(Prism::StringNode) ? part.unescaped : embedded_constant(part, ctx) || "*" }.join]
+          [node.parts.map { |part| part.is_a?(Prism::StringNode) ? part.unescaped.scrub : embedded_constant(part, ctx) || "*" }.join]
         else [i18n_pattern(node)].compact
         end
       end
@@ -575,14 +575,14 @@ module Codegraph
       def embedded_constant(part, ctx)
         read = part.is_a?(Prism::EmbeddedStatementsNode) && part.statements&.body&.one? ? part.statements.body.first : nil
         value = read.is_a?(Prism::LocalVariableReadNode) ? local_string(read, ctx) : nil
-        value.is_a?(Prism::StringNode) ? value.unescaped : nil
+        value.is_a?(Prism::StringNode) ? value.unescaped.scrub : nil
       end
 
       def i18n_pattern(node)
         case node
-        when Prism::StringNode, Prism::SymbolNode then node.unescaped
+        when Prism::StringNode, Prism::SymbolNode then node.unescaped.scrub
         when Prism::InterpolatedStringNode, Prism::InterpolatedSymbolNode
-          node.parts.map { it.is_a?(Prism::StringNode) ? it.unescaped : "*" }.join
+          node.parts.map { it.is_a?(Prism::StringNode) ? it.unescaped.scrub : "*" }.join
         when Prism::OrNode then i18n_pattern(node.right)
         when Prism::CallNode then node.name == :fetch && node.arguments ? i18n_pattern(node.arguments.arguments.last) : nil
         end
@@ -592,18 +592,18 @@ module Codegraph
         first = args.first
         if first.is_a?(Prism::KeywordHashNode) && %i[render render_to_string].include?(node.name)
           %w[partial action].each do |option|
-            pair = first.elements.grep(Prism::AssocNode).find { it.key.is_a?(Prism::SymbolNode) && it.key.unescaped == option }
+            pair = first.elements.grep(Prism::AssocNode).find { it.key.is_a?(Prism::SymbolNode) && it.key.unescaped.scrub == option }
             i18n_patterns(pair.value, ctx).each { record_string(option == "partial" ? :render_partial : :render, it, node, ctx) } if pair
           end
           return
         end
         return i18n_patterns(first, ctx).each { record_string(:render, it, node, ctx) } if %i[render render_to_string].include?(node.name) && node.receiver.nil? && (first.is_a?(Prism::InterpolatedStringNode) || first.is_a?(Prism::IfNode))
 
-        @facts[:strings] << { kind: :i18n_candidate, fn: node.name.to_s, value: first.unescaped, scope: ctx.scope, method: ctx.method_index, line: node.location.start_line, singleton: ctx.singleton } if node.receiver.nil? && (first.is_a?(Prism::StringNode) || first.is_a?(Prism::SymbolNode)) && first.unescaped.match?(/\A[a-z_]\w*(\.\w+)*\z/) && %i[t translate].exclude?(node.name)
+        @facts[:strings] << { kind: :i18n_candidate, fn: node.name.to_s, value: first.unescaped.scrub, scope: ctx.scope, method: ctx.method_index, line: node.location.start_line, singleton: ctx.singleton } if node.receiver.nil? && (first.is_a?(Prism::StringNode) || first.is_a?(Prism::SymbolNode)) && first.unescaped.scrub.match?(/\A[a-z_]\w*(\.\w+)*\z/) && %i[t translate].exclude?(node.name)
         return record_i18n(node, args, ctx) if %i[t translate].include?(node.name) && [nil, "I18n"].include?(node.receiver && const_path(node.receiver))
         return unless first.is_a?(Prism::StringNode) || first.is_a?(Prism::SymbolNode)
 
-        value = first.unescaped
+        value = first.unescaped.scrub
         receiver = node.receiver && const_path(node.receiver)
         kind =
           if receiver == "Flipper" && %i[enabled? enable disable [] enable_actor disable_actor].include?(node.name)
@@ -632,9 +632,9 @@ module Codegraph
         first, *rest = node.parts
         read = first.statements&.body&.first if first.is_a?(Prism::EmbeddedStatementsNode)
         const = read && const_path(read)
-        head = first.unescaped if first.is_a?(Prism::StringNode)
+        head = first.unescaped.scrub if first.is_a?(Prism::StringNode)
         if rest.any? && (const || head&.match?(/\A(?:::)?[A-Z]\w*::/))
-          tail = rest.map { it.is_a?(Prism::StringNode) ? it.unescaped : "*" }.join
+          tail = rest.map { it.is_a?(Prism::StringNode) ? it.unescaped.scrub : "*" }.join
           record_string(:class_pattern, "#{head}#{tail}", node, ctx, const: const && { path: const, scope: ctx.scope })
         end
         visit_children(node, ctx)
@@ -642,7 +642,7 @@ module Codegraph
 
       # `template:`/`layout:` options reach `render` through wrappers and option hashes, so any pair naming a real template counts.
       def visit_assoc(node, ctx)
-        i18n_patterns(node.value, ctx).each { record_string(node.key.unescaped.to_sym, it, node, ctx) } if node.key.is_a?(Prism::SymbolNode) && %w[template layout].include?(node.key.unescaped)
+        i18n_patterns(node.value, ctx).each { record_string(node.key.unescaped.scrub.to_sym, it, node, ctx) } if node.key.is_a?(Prism::SymbolNode) && %w[template layout].include?(node.key.unescaped.scrub)
         visit_children(node, ctx)
       end
 
@@ -665,13 +665,13 @@ module Codegraph
         names << node.name.to_s if node.receiver.nil? && args.empty? && node.block.nil?
         args.grep(Prism::KeywordHashNode).each do |hash|
           hash.elements.each do |pair|
-            next unless pair.is_a?(Prism::AssocNode) && pair.key.is_a?(Prism::SymbolNode) && pair.key.unescaped == "factory"
+            next unless pair.is_a?(Prism::AssocNode) && pair.key.is_a?(Prism::SymbolNode) && pair.key.unescaped.scrub == "factory"
 
             value = pair.value.is_a?(Prism::ArrayNode) ? pair.value.elements.first : pair.value
-            names << value.unescaped if value.is_a?(Prism::SymbolNode)
+            names << value.unescaped.scrub if value.is_a?(Prism::SymbolNode)
           end
         end
-        names << args.first.unescaped if node.name == :association && args.first.is_a?(Prism::SymbolNode) && names.empty?
+        names << args.first.unescaped.scrub if node.name == :association && args.first.is_a?(Prism::SymbolNode) && names.empty?
         names.each do |name|
           @facts[:strings] << { kind: :factory, value: name, scope: ctx.scope, method: ctx.method_index, line: node.location.start_line, singleton: ctx.singleton }
         end
@@ -727,7 +727,7 @@ module Codegraph
 
           return nil
         end
-        return [:const, { path: node.receiver.unescaped, scope: ROOT }] if %i[constantize safe_constantize].include?(name) && node.receiver.is_a?(Prism::StringNode) && node.receiver.unescaped.match?(CLASS_NAME)
+        return [:const, { path: node.receiver.unescaped.scrub, scope: ROOT }] if %i[constantize safe_constantize].include?(name) && node.receiver.is_a?(Prism::StringNode) && node.receiver.unescaped.scrub.match?(CLASS_NAME)
 
         receiver = type_of(node.receiver, ctx)
         return nil unless receiver
@@ -840,8 +840,8 @@ module Codegraph
 
       def literal(node, ctx)
         case node
-        when Prism::SymbolNode then node.unescaped.to_sym
-        when Prism::StringNode then node.unescaped
+        when Prism::SymbolNode then node.unescaped.scrub.to_sym
+        when Prism::StringNode then node.unescaped.scrub
         when Prism::IntegerNode, Prism::FloatNode then node.value
         when Prism::TrueNode then true
         when Prism::FalseNode then false
@@ -857,7 +857,7 @@ module Codegraph
         when Prism::ConstantReadNode, Prism::ConstantPathNode then { const: const_ref(node, ctx) }
         when Prism::LambdaNode then :__lambda__
         when Prism::CallNode
-          return node.receiver.unescaped if node.name == :freeze && node.receiver.is_a?(Prism::StringNode)
+          return node.receiver.unescaped.scrub if node.name == :freeze && node.receiver.is_a?(Prism::StringNode)
 
           node.receiver.nil? && node.arguments.nil? ? { call: node.name.to_s } : :__expr__
         else :__expr__

@@ -16,6 +16,7 @@ module Codegraph
           kotlin: /\Aio\.ktor/,
           swift: /\A(Vapor|Hummingbird)\b/,
           scala: /scalatra/i,
+          java: /springframework\.web\.(reactive\.)?function|springdoc\.webflux|io\.javalin|spark\.Spark/,
           php: nil, csharp: nil, elixir: nil
         }.freeze
         VERBS = {
@@ -59,6 +60,7 @@ module Codegraph
             return if site.name.nil? || !bare_words?
           end
           return register_methods(site) if language.name == :rust && site.name == "route"
+          return fast_endpoint(site) if language.name == :csharp && site.receiver.nil? && VERBS.key?(site.name)
           return described(site) if language.name == :typescript && site.name == "route" && args.first&.first == "map"
 
           verb = verb_of(site) or return
@@ -72,7 +74,7 @@ module Codegraph
 
           path = paths.join("/")
           verb, path = path.split(" ", 2) if path.match?(/\A[A-Z]+ /)
-          target = phoenix_handler(handlers, site) || handlers.compact.last
+          target = phoenix_handler(handlers, site) || (language.name == :java ? handlers.first : handlers.compact.last)
           return unless target.is_a?(String) || handler(target, site)
 
           prefixes_of(site).each do |prefix|
@@ -123,8 +125,20 @@ module Codegraph
           when :typescript
             path = text(args.first, site.file, site.owner)
             (path.nil? ? args.any? : path.match?(%r{\A(/|\*|:|\z)})) && !mocked?(site)
-          when :python then text(args.first, site.file, site.owner).to_s.start_with?("/")
+          when :python, :rust then text(args.first, site.file, site.owner).to_s.start_with?("/")
+          when :java then site.name.match?(/\A[A-Z]+\z/) || args[1]&.first == "fn" || args[1]&.first == "ref"
           else true
+          end
+        end
+
+        # FastEndpoints: a class that calls `Get("/orders")` in `Configure`.
+        def fast_endpoint(site)
+          entity = @program.entity_at(site.file, site.owner)
+          return unless entity&.name == "Configure" && entity.container&.type?
+
+          method = %w[HandleAsync ExecuteAsync].lazy.filter_map { @program.method_named(entity.container, it) }.first or return
+          texts(site.args.first, site.file, site.owner).each do |path|
+            @graph.add_edge(add_route(verb_of(site), path, site.file, site.line), method.id, :routes_to, file: site.file, line: site.line)
           end
         end
 
@@ -163,6 +177,8 @@ module Codegraph
 
             Array(raw[:decorators]).each do |expr|
               next unless expr.first == "call" && expr[1]&.first == "dot"
+              # `#[case::get("/x")]` names a test case.
+              next if language.name == :rust && !%w[rocket actix_web].include?(@program.name_of(expr[1][1]))
 
               site = Site.new(file, raw[:parent], raw[:line], expr)
               verb = verb_of(site) or next
@@ -302,9 +318,33 @@ module Codegraph
         def blocks(site)
           @blocks ||= sites.each_with_object(Hash.new { |hash, key| hash[key] = [] }) do |outer, index|
             closure = outer.args.reverse.find { it&.first == "fn" } or next
-            index[outer.file] << [closure[1], closure[2], outer] if (closure[2] > closure[1] && own_path(outer.expr, outer.file, outer.owner) != "") || scope_module_given?(outer)
+            index[outer.file] << [closure[1], closure[2], outer] if (closure[2] > closure[1] && own_path(outer.expr, outer.file, outer.owner) != "") || scope_module_given?(outer) || namespace_of(outer.expr) || controller_of(outer)
           end
           @blocks.fetch(site.file, []).select { |first, last, outer| site.line.between?(first, last) && !outer.expr.equal?(site.expr) && site.line > first }.sort_by { |first, last, _| [first, -last] }.map(&:last)
+        end
+
+        # Laravel: `Route::group(['namespace' => 'Admin'], …)` and `Route::namespace('Admin')->group(…)`.
+        def namespaces(site) = blocks(site).filter_map { namespace_of(it.expr) }.reduce([]) { |above, given| given.start_with?("\\") ? [given.delete_prefix("\\")] : [*above, given] }
+
+        # `Route::controller(OrderController::class)->group(…)`, whose routes name only a method.
+        def shared_controller(site) = blocks(site).reverse.lazy.filter_map { controller_of(it) }.first&.qname
+
+        def controller_of(site)
+          return unless language.name == :php
+
+          step = site
+          step = Site.new(site.file, site.owner, site.line, step.receiver) while step.name != "controller" && step.receiver&.first == "call"
+          named(step.args.first, site.file, site.owner) if step.name == "controller"
+        end
+
+        def namespace_of(expr)
+          return unless language.name == :php && expr&.first == "call"
+
+          site = Site.new(nil, nil, nil, expr)
+          return site.args.first[1] if site.name == "namespace" && site.args.first&.first == "str"
+
+          option = site.args.first[1].find { |key, value| key&.last == "namespace" && value&.first == "str" } if site.args.first&.first == "map"
+          option ? option[1][1] : namespace_of(site.receiver)
         end
 
         def scope_module_given?(site) = language.name == :elixir && site.name == "scope" && site.args.any? { it&.first == "fn" }
@@ -316,7 +356,7 @@ module Codegraph
           site = Site.new(file, owner, nil, expr)
           above = own_path(site.expr[1]&.first == "call" ? site.expr[1] : site.receiver, file, owner)
           own = PREFIX_OPTIONS.filter_map { text(site.options[it], file, owner) }.first
-          own ||= site.args.take_while { it&.first == "str" }.map { it[1] }.join("/") if GROUPS.include?(site.name)
+          own ||= site.args.take_while { it&.first == "str" }.map { it[1] }.join("/").presence if GROUPS.include?(site.name) && !(language.name == :rust && site.name == "route")
           own ||= site.args.filter_map { |arg| arg[1].filter_map { |key, value| text(value, file) if %w[prefix basePath].include?(key&.last) }.first if arg&.first == "map" }.first
           own.to_s.empty? ? above : "#{above}/#{own}"
         end

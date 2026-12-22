@@ -62,4 +62,29 @@ RSpec.describe "TypeScript with types" do
     expect(targets("js:src/App.svelte", :references)).to eq ["js:src/lib/Button.svelte"]
     expect(targets("js:src/App.svelte", :calls)).to eq ["js:src/lib/pay.ts#pay"]
   end
+
+  it "names the outside class that a class inherits" do
+    graph = build_graph("a.ts" => "import { Controller } from '@hotwired/stimulus';\nexport class Menu extends Controller {}\nexport class Lost extends Error {}\n")
+    parents = graph.edges.select { it[:type] == :inherits }.pluck(:to)
+    expect(parents).to contain_exactly("pkg:@hotwired/stimulus#Controller", "js:Error")
+    expect(parents).to all(satisfy { graph.node?(it) })
+  end
+
+  it "gives a class made inside a function a node of its own" do
+    graph = build_graph("a.ts" => "import { pay } from './b';\nexport function make() {\n  class Orders {\n    settle() { return pay(); }\n  }\n  return Orders;\n}\n", "b.ts" => "export function pay() {}\n")
+    expect(graph.out_edges("js:a.ts#make.Orders.settle", type: :calls).pluck(:to)).to eq ["js:b.ts#pay"]
+    expect(graph.edges.reject { graph.node?(it[:from]) && graph.node?(it[:to]) }).to eq []
+  end
+
+  it "knows what a class made from a Map holds, and what destructuring reads" do
+    graph = build_graph(
+      "a.ts" => "export class Module {\n  get controllers() { return 1; }\n  close() {}\n}\nexport class Modules extends Map<string, Module> {}\n",
+      "b.ts" => "import { Module, Modules } from './a';\nclass Host {\n  constructor(private modules: Modules) {}\n  stop(key: string) { this.modules.get(key).close(); }\n  every() { this.modules.forEach(module => module.close()); }\n  read(module: Module) { const { controllers } = module; return controllers; }\n  list() { this.modules.forEach(({ controllers }) => controllers); }\n}\n"
+    )
+    used = ->(name) { graph.out_edges("js:b.ts#Host.#{name}", type: %i[calls references]).pluck(:to) }
+    expect(used["stop"]).to include "js:a.ts#Module.close"
+    expect(used["every"]).to include "js:a.ts#Module.close"
+    expect(used["read"]).to include "js:a.ts#Module.controllers"
+    expect(used["list"]).to include "js:a.ts#Module.controllers"
+  end
 end

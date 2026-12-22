@@ -242,7 +242,7 @@ module Codegraph
         return value.args.compact.last if value.entity.nil? && value.args&.any?
         return unless value.entity
 
-        generic = value.args&.compact&.last
+        generic = value.args&.compact&.last || held_by(value)&.args&.compact&.last
         generic || lineage(value.entity).filter_map { |type| Array(type.fetch(:bases)).filter_map { |base| Array(base)[1] && typed(Array(base)[1], type.file) }.first }.first
       end
 
@@ -642,6 +642,7 @@ module Codegraph
           return Value.new(:same, nil, [receiver]) if receiver.kind == :instance && receiver.entity && SAME_OBJECT.include?(fn[2])
           return Value.new(:same, nil, [Value.new(:instance, receiver.entity, [], false)]) if receiver.kind == :class && receiver.entity&.type?
 
+          receiver = held_by(receiver) || receiver
           collection = receiver.kind == :instance && receiver.entity.nil? && receiver.args&.any?
           collection ? Value.new(:collection, receiver.ref, receiver.args) : nil
         when "super"
@@ -650,6 +651,19 @@ module Codegraph
         when "call", "item", "fn" then settle_callable(evaluate(fn, file, owner, line))
         when "self" then enclosing_type(file, owner)&.then { Value.new(:class, it, [], true) }
         end
+      end
+
+      CONTAINER = /(Map|Set|Array|List|Dictionary|Collection|Deque|Queue|Dict|Vec|dict|list|set|deque)\z/
+
+      # `class Modules extends Map<string, Module>` holds what a plain Map would.
+      def held_by(value)
+        return unless value.kind == :instance && value.entity&.type?
+
+        lineage(value.entity).each do |type|
+          name, *given = Array(type.fetch(:bases)).find { it.is_a?(Array) && it.size > 1 && it[0].to_s.match?(CONTAINER) }
+          return Value.new(:instance, name, given.map { typed(it, type.file) }, true) if name
+        end
+        nil
       end
 
       def constructor_of(entity) = lineage(entity).each { |type| type.members.each_value { return it if it.callable? && language.constructor?(it.name, type.name) } } && nil

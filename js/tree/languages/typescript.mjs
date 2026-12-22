@@ -98,12 +98,16 @@ function bind(pattern, value, w, node, declared = null) {
   }
 }
 
-const bindPart = (name, key, value, w, node, declared) => w.local(name, { value: declared ? ["dot", ["type", declared], key] : value && ["dot", value, key] }, node);
+function bindPart(name, key, value, w, node, declared) {
+  const read = declared ? ["dot", ["type", declared], key] : value && ["dot", value, key];
+  w.local(name, { value: read }, node);
+  if (read) w.ref(read, node);
+}
 
 function body(node, declared, w) {
   declared.forEach((p) => {
     w.typeRef(p.type, p.node ?? node);
-    if (p.pattern && p.pattern.type !== "identifier") bind(p.pattern, null, w, p.node, p.type);
+    if (p.pattern && p.pattern.type !== "identifier") bind(p.pattern, p.type ? null : ["id", p.name], w, p.node, p.type);
     if (p.node) w.visit(field(p.node, "value"));
   });
   w.typeRef(annotated(node, "return_type"), node);

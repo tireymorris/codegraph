@@ -161,4 +161,52 @@ RSpec.describe "Framework routes" do
       "lib/orders.dart" => "class CartPage { CartPage(); }\n"
     ).keys).to contain_exactly("GET /orders/:id", "PAGE /cart")
   end
+
+  it "keeps the paths of chained Axum routes apart and ignores verbs that aren't routes" do
+    expect(routes(
+             "Cargo.toml" => "[package]\nname = \"shop\"\n",
+             "src/main.rs" => "use axum::{Router, routing::{get, post}};\nfn app() -> Router { Router::new().route(\"/orders\", get(list)).route(\"/items\", post(make)) }\nasync fn list() {}\nasync fn make() {}\nfn draw(w: &mut Writer) { w.put(\"* \", style(1)); }\nfn style(n: i32) {}\n#[case::delete(\"/x\")]\nfn quotes() {}\n"
+           )).to eq("GET /orders" => ["rs:shop::list"], "POST /items" => ["rs:shop::make"])
+  end
+
+  it "reads Spring's functional routes" do
+    expect(routes("src/Orders.java" => <<~JAVA)).to eq("GET /orders/:id" => ["java:shop.Orders#show"], "POST /orders" => ["java:shop.Orders#make"])
+      package shop;
+      import org.springframework.web.reactive.function.server.RouterFunction;
+      class Orders {
+        RouterFunction<R> routes() { return route().GET("/orders/{id}", this::show, b -> b.tag("x")).POST("orders", this::make).build(); }
+        Mono<R> show(Q q) { return null; }
+        Mono<R> make(Q q) { return null; }
+      }
+    JAVA
+  end
+
+  it "reads FastEndpoints classes" do
+    expect(routes("Show.cs" => <<~CS)).to eq("GET /orders/:id" => ["cs:Shop.Show#HandleAsync"])
+      using FastEndpoints;
+      namespace Shop;
+      public class Show : Endpoint<Request, Response> {
+        public const string Route = "/orders/{id}";
+        public override void Configure() { Get(Route); AllowAnonymous(); }
+        public override async Task HandleAsync(Request r, CancellationToken c) { }
+      }
+    CS
+  end
+
+  it "finds the controller a Laravel route names by its group's namespace" do
+    expect(routes(
+             "composer.json" => "{}",
+             "app/A.php" => "<?php\nnamespace App\\Admin;\nclass ListController { public function all() {} }\n",
+             "app/B.php" => "<?php\nnamespace App\\Shop;\nclass ListController { public function all() {} }\n",
+             "routes/web.php" => "<?php\nRoute::group(['namespace' => 'App\\Shop', 'prefix' => 'v1'], static function (): void {\n    Route::get('shop', ['uses' => 'ListController@all', 'as' => 'shop']);\n});\nRoute::namespace('App\\Admin')->group(function () {\n    Route::get('admin', 'ListController@all');\n});\nRoute::get('either', 'ListController@all');\n"
+           )).to eq("GET /v1/shop" => ["php:App\\Shop\\ListController#all"], "GET /admin" => ["php:App\\Admin\\ListController#all"], "GET /either" => [])
+  end
+
+  it "reads a Laravel group that names its controller once" do
+    expect(routes(
+             "composer.json" => "{}",
+             "app/A.php" => "<?php\nnamespace App;\nclass Pay { public function create() {} public function store() {} }\n",
+             "routes/web.php" => "<?php\nuse App\\Pay;\nRoute::controller(Pay::class)->prefix('pay')->group(function () {\n    Route::get('', 'create')->name('pay');\n    Route::post('', 'store')\n        ->middleware('x');\n});\nRoute::controller(Pay::class)->group(function () {\n    Route::get('new', 'create');\n});\n"
+           )).to eq("GET /pay" => ["php:App\\Pay#create"], "POST /pay" => ["php:App\\Pay#store"], "GET /new" => ["php:App\\Pay#create"])
+  end
 end

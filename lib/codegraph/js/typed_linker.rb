@@ -11,10 +11,13 @@ module Codegraph
 
       def link
         @known = Hash.new { |hash, key| hash[key] = [] }
-        @graph.edges.each { |edge| @known[[edge[:to], edge[:type], edge[:file]]] << edge[:line] if edge[:file] }
+        @graph.edges.each { |edge| @known[[edge[:to], edge[:type], edge[:file]]] << edge if edge[:file] && edge[:line] }
+        @moved = []
         super
+        @graph.remove_edges(@moved)
         drop_settled_guesses
         drop_aliases
+        name_outside_parents
       end
 
       private
@@ -40,6 +43,17 @@ module Codegraph
         end)
       end
 
+      # `extends Controller` from a package, or a class the browser has.
+      def name_outside_parents
+        @graph.edges.select { it[:type] == :inherits && !@graph.node?(it[:to]) }.each do |edge|
+          package, dot, name = edge[:to].delete_prefix("js:").rpartition(".")
+          id = dot.empty? ? edge[:to] : "pkg:#{package}##{name}"
+          @graph.add_node(id, kind: dot.empty? ? :external : :package_export, name:, lang: "js") unless @graph.node?(id)
+          @graph.add_edge(edge[:from], id, :inherits, file: edge[:file], line: edge[:line])
+          @graph.remove_edges([edge])
+        end
+      end
+
       def file_id(file)
         component = "vue:#{file}"
         @graph.node?(component) ? component : "js:#{file}"
@@ -56,7 +70,9 @@ module Codegraph
             @graph.add_node(entity.id, kind: kind_of(entity), name: entity.name, lang: "js", file:, line: raw[:line], end_line: raw[:end],
                                        visibility: raw[:visibility]&.to_sym, static: raw[:static], abstract: raw[:abstract])
           end
-          @graph.add_edge(entity.container ? entity.container.id : "js:#{entity.file}", entity.id, :contains, file: entity.file, line: entity.raw[:line])
+          holder = entity.container
+          holder = holder.container while holder && !@graph.node?(holder.id)
+          @graph.add_edge(holder ? holder.id : "js:#{entity.file}", entity.id, :contains, file: entity.file, line: entity.raw[:line])
         end
       end
 
@@ -69,7 +85,7 @@ module Codegraph
       # A function inside a function is only worth a node when the other linker made one.
       def inner?(entity)
         container = entity.container
-        container && (!container.type? || !@graph.node?(container.id))
+        container && !entity.type? && (!container.type? || !@graph.node?(container.id))
       end
 
       def from(owner)
@@ -80,9 +96,14 @@ module Codegraph
 
       def edge(from, to, type, line, **)
         return unless @graph.node?(to)
-        return if @known[[to, type, @file]].any? { it&.between?(line - LINES_APART, line) }
 
-        super
+        found = @known[[to, type, @file]].select { it[:line].between?(line - LINES_APART, line) }
+        return super if found.empty?
+
+        # The other linker credits a call in a method of a class made inside a function to that function.
+        outer = found.find { from.start_with?("#{it[:from]}.") && it[:line] == line && !@moved.include?(it) } or return
+        @graph.add_edge(from, to, type, file: @file, line:, **outer[:props])
+        @moved << outer
       end
 
       def link_imports(file, data)

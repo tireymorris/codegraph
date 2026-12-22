@@ -75,6 +75,7 @@ module Codegraph
         when "list" then text(expr[1].first, file, owner, depth + 1)
         when "id", "dot"
           entity = named(expr, file, owner)
+          entity ||= named(["dot", ["self"], expr[1]], file, owner) if expr[0] == "id" && language.implicit_self?
           entity && !entity.callable? && !entity.type? ? text(entity.raw[:value], entity.file, entity.raw[:parent], depth + 1) : nil
         end
       end
@@ -118,10 +119,11 @@ module Codegraph
 
         case expr.first
         when "fn" then [:inline, expr[1], expr[2]]
-        when "map" then expr[1].each { |key, value| return handler(value, site, depth + 1) if key&.last == "handler" } && nil
+        when "map" then expr[1].each { |key, value| return handler(value, site, depth + 1) if %w[handler uses].include?(key&.last) } && nil
         when "list" then listed(expr[1], site)
         when "str" then written(expr[1], site)
         when "call" then called(expr, site, depth)
+        when "ref" then known(["dot", *expr.drop(1)], site)
         when "id", "dot", "type", "new" then known(expr, site)
         end
       end
@@ -167,13 +169,25 @@ module Codegraph
         found ? [:known, found.id] : (type && [:known, type.id])
       end
 
-      # `'OrderController@show'`
+      def namespaces(_site) = []
+
+      def shared_controller(_site) = nil
+
+      # `'OrderController@show'`. A name several classes share is left alone.
       def written(name, site)
         type, method = name.split("@", 2)
-        return unless method
+        unless method
+          method = type
+          type = shared_controller(site)
+        end
+        return unless type && method
 
-        found = types.find { it.name == type.split("\\").last }
-        found && listed([["type", found.qname], ["str", method]], site)
+        found = types.select { "\\#{it.qname}".end_with?("\\#{type}") }
+        given = [*namespaces(site), type].join("\\")
+        exact = found.find { it.qname == given } || (found.first if found.one?)
+        return ([:known] if found.any?) unless exact
+
+        listed([["type", exact.qname], ["str", method]], site)
       end
 
       def link_inline(route, site, first, last)

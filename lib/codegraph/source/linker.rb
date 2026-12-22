@@ -121,7 +121,8 @@ module Codegraph
           target = language.import_module(import, file)
           files = target ? @program.files_defining(target, import[:member]) : []
           if files.size > 1 && import[:member].nil?
-            edge(file_id(file), package(target), :imports, import[:line])
+            # Swift files share one nameless module, so an import there names something outside.
+            edge(file_id(file), package(target), :imports, import[:line]) unless target.empty?
           else
             files.each { edge(file_id(file), file_id(it), :imports, import[:line]) unless it == file }
           end

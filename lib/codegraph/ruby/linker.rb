@@ -592,6 +592,10 @@ module Codegraph
             type = target.start_with?("js:") ? :mounts : :renders
             next if @graph.out_edges(string[:from], type:).any? { it[:to] == target && it[:line] == string[:line] }
 
+            if type == :mounts && target.match?(/\.(css|s[ac]ss|less|styl)\z/)
+              target = target.sub("js:", "asset:")
+              @graph.add_node(target, kind: :asset, name: File.basename(target), lang: :js)
+            end
             path = target.delete_prefix("view:")
             @graph.add_node(target, kind: :view, name: @views.logical_path(path), lang: :erb, file: path, line: 1) if type == :renders && !@graph.node?(target)
             @graph.add_edge(string[:from], target, type, file: string[:file], line: string[:line])

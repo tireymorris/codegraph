@@ -95,4 +95,9 @@ RSpec.describe "Rust, Elixir, Lua and C" do
       expect(targets("c:main", :references)).to include("c:LIMIT", "c:order")
     end
   end
+
+  it "makes no node for what a Swift file imports from outside" do
+    graph = build_graph("a.swift" => "import LeafKit\nstruct A {}\n", "b.swift" => "struct B {}\n")
+    expect(graph.node?("swift:")).to be false
+  end
 end

@@ -6,23 +6,23 @@ Agents usually learn a codebase by grepping, reading and grepping again. But gre
 
 ## What it covers
 
-| language                   | frameworks                                                                                                                      |
-| -------------------------- | ------------------------------------------------------------------------------------------------------------------------------- |
-| Ruby                       | Rails (routes, models, callbacks, jobs, ERB, FactoryBot, Flipper, I18n)                                                         |
-| JavaScript, TypeScript     | React, Next.js, React Router, Remix, Vue, Vuex, Nuxt, Angular, Svelte, SvelteKit, Astro, Express, Fastify, Hono, Koa, NestJS |
-|                            | Prisma, TypeORM, Drizzle                                                                                                        |
-| Python                     | Django, Django REST framework, FastAPI, Flask, Flask-RESTful, SQLAlchemy, Celery                                                |
-| Java, Kotlin, Scala        | Spring, JPA, JAX-RS, Ktor, Exposed, Play, Scalatra                                                                                       |
-| C#                         | ASP.NET (controllers, minimal APIs, Razor), Entity Framework                                                                    |
-| PHP                        | Laravel (Eloquent, Blade), Symfony, Doctrine, Twig                                                                              |
-| Go                         | net/http, Chi, Gin, Echo, Fiber, GORM, xorm                                                                        |
-| Rust                       | axum, actix-web, Rocket, utoipa, Diesel                                                                                         |
-| Elixir, Swift, Dart        | Phoenix and Ecto; Vapor and Fluent; Flutter with GoRouter                                                                                  |
-| Lua, C, C++                | the language only                                                                                                               |
+| language               | frameworks                                                                                                                   |
+| ---------------------- | ---------------------------------------------------------------------------------------------------------------------------- |
+| Ruby                   | Rails (routes, models, callbacks, jobs, ERB, FactoryBot, Flipper, I18n)                                                      |
+| JavaScript, TypeScript | React, Next.js, React Router, Remix, Vue, Vuex, Nuxt, Angular, Svelte, SvelteKit, Astro, Express, Fastify, Hono, Koa, NestJS |
+|                        | Prisma, TypeORM, Drizzle                                                                                                     |
+| Python                 | Django, Django REST framework, FastAPI, Flask, Flask-RESTful, SQLAlchemy, Celery                                             |
+| Java, Kotlin, Scala    | Spring, JPA, JAX-RS, Ktor, Exposed, Play, Scalatra                                                                           |
+| C#                     | ASP.NET (controllers, minimal APIs, Razor), FastEndpoints, Entity Framework                                                  |
+| PHP                    | Laravel (Eloquent, Blade), Symfony, Doctrine, Twig                                                                           |
+| Go                     | net/http, Chi, Gin, Echo, Fiber, GORM, xorm                                                                                  |
+| Rust                   | axum, actix-web, Rocket, utoipa, Diesel                                                                                      |
+| Elixir, Swift, Dart    | Phoenix and Ecto; Vapor and Fluent; Flutter with GoRouter                                                                    |
+| Lua, C, C++            | the language only                                                                                                            |
 
 Everything is served read-only over MCP. Languages can be mixed in one repo, and a `fetch("/orders")` in the browser links to the route that answers it. No compiler, build or network access is needed.
 
-Not read: Haml and Slim templates, `db/structure.sql`, Rails engines outside `app` and `lib`, MyBatis XML, the prefix given to `rocket.mount`, and routes whose path is only known when the program runs.
+Not read: Sinatra and Grape routes, Haml and Slim templates, `db/structure.sql`, Rails engines outside `app` and `lib`, MyBatis XML, the prefix given to `rocket.mount`, and routes whose path is only known when the program runs.
 
 In Rails apps, conventions are inferred from the code rather than configured: service-style base classes (`def self.call = new.call` → the hook a subclass overrides), HTTP client modules (any module exporting two or more HTTP verbs, or a known HTTP package), js-routes imports, and translation wrappers (functions that forward their first argument to `t`).
 
@@ -30,15 +30,26 @@ In Rails apps, conventions are inferred from the code rather than configured: se
 
 Compared with what each language's compiler-based indexer (SCIP) says about uses of a project's own functions:
 
-| project                    | language   | uses   | found | `exact` links that are right |
-| -------------------------- | ---------- | ------ | ----- | ---------------------------- |
-| immich (server)            | TypeScript | 20,265 | 99.3% | 100%                         |
-| node-express-realworld     | TypeScript | 98     | 100%  | 100%                         |
-| django-oscar               | Python     | 3,346  | 99.7% | 100%                         |
-| listmonk                   | Go         | 2,944  | 99.2% | 100%                         |
-| lemmy                      | Rust       | 1,668  | 99.4% | 100%                         |
+| project                | language   | uses   | found | `exact` links that are right |
+| ---------------------- | ---------- | ------ | ----- | ---------------------------- |
+| immich (server)        | TypeScript | 20,265 | 99.3% | 100%                         |
+| node-express-realworld | TypeScript | 98     | 100%  | 100%                         |
+| django-oscar           | Python     | 3,346  | 99.7% | 100%                         |
+| listmonk               | Go         | 2,944  | 99.2% | 100%                         |
+| lemmy                  | Rust       | 1,668  | 99.4% | 100%                         |
 
-These projects were also used while building it, so expect somewhat less on code it has never seen. The other languages were checked by reading random samples from real projects, not against a compiler.
+Those projects were used while building it. These had not been seen before, and are the numbers from the first run:
+
+| project       | language   | uses   | found | `exact` links that are right |
+| ------------- | ---------- | ------ | ----- | ---------------------------- |
+| gotify        | Go         | 3,242  | 99.8% | 100%                         |
+| healthchecks  | Python     | 2,795  | 99.5% | 100%                         |
+| umami         | TypeScript | 10,178 | 99.4% | 100%                         |
+| memos         | Go         | 18,519 | 99.3% | 100%                         |
+| dispatch      | Python     | 4,971  | 98.4% | 100%                         |
+| nest (`core`) | TypeScript | 2,805  | 92.9% | 99.4%                        |
+
+The other languages were checked by reading random samples from real projects, not against a compiler.
 
 Routes were compared with a plain text count of route declarations in 21 real apps, among them Gitea, Zulip, Polar, Jellyfin, BookStack, Vaultwarden, Plausible and GitBucket: 5,333 of 5,369 were found (99.3%). Some of the rest only set a prefix; the real misses are mostly Scala that the parser can't read and Ktor paths built at runtime.
 
@@ -72,20 +83,20 @@ The server loads `tmp/codegraph/graph.bin` (~2s) and rebuilds (~20s; per-file fa
 
 ## Tools
 
-| tool                | answers                                                                                                                                                                                                                 |
-| ------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `search`            | find nodes by name/id fragment, optional `kind`                                                                                                                                                                         |
-| `describe`          | locations, props, ancestors (MRO), edge counts                                                                                                                                                                          |
-| `references`        | who uses X (callers, routes, renders, importers…) with confidence; works on whole files and Vuex modules; `include_name_only` adds untyped same-name call sites                                                         |
-| `outgoing`          | what X uses                                                                                                                                                                                                             |
-| `hierarchy`         | ancestors / descendants / includers of a class, overrides of a method, what contains anything else and what it contains                                                                                                 |
-| `members`           | methods incl. Rails-generated ones (associations, columns, scopes, enums, delegates), table columns, Vuex entries, definitions in a file; `inherited`                                                                   |
-| `traverse`          | BFS along chosen edge types, in or out                                                                                                                                                                                  |
-| `path`              | shortest path between two nodes                                                                                                                                                                                         |
-| `impact`            | transitive dependents grouped by kind (specs, routes, views, components…)                                                                                                                                               |
+| tool                | answers                                                                                                                                                                                                                                                        |
+| ------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `search`            | find nodes by name/id fragment, optional `kind`                                                                                                                                                                                                                |
+| `describe`          | locations, props, ancestors (MRO), edge counts                                                                                                                                                                                                                 |
+| `references`        | who uses X (callers, routes, renders, importers…) with confidence; works on whole files and Vuex modules; `include_name_only` adds untyped same-name call sites                                                                                                |
+| `outgoing`          | what X uses                                                                                                                                                                                                                                                    |
+| `hierarchy`         | ancestors / descendants / includers of a class, overrides of a method, what contains anything else and what it contains                                                                                                                                        |
+| `members`           | methods incl. Rails-generated ones (associations, columns, scopes, enums, delegates), table columns, Vuex entries, definitions in a file; `inherited`                                                                                                          |
+| `traverse`          | BFS along chosen edge types, in or out                                                                                                                                                                                                                         |
+| `path`              | shortest path between two nodes                                                                                                                                                                                                                                |
+| `impact`            | transitive dependents grouped by kind (specs, routes, views, components…)                                                                                                                                                                                      |
 | `unused`            | dead-code candidates of any kind (methods, components, columns, tables, files, i18n keys…), unreferenced vs name-matched only vs spec-only vs callable by an outside parent class; `kind: "route"` lists routes to missing actions and routes nothing links to |
-| `outline`           | definitions in a file                                                                                                                                                                                                   |
-| `stats` / `reindex` |                                                                                                                                                                                                                         |
+| `outline`           | definitions in a file                                                                                                                                                                                                                                          |
+| `stats` / `reindex` |                                                                                                                                                                                                                                                                |
 
 Call confidence: `exact` (self, constants, `new`), `inferred` (flow, return types, associations, factories, lets), `heuristic` (Rails naming — a `proposal` param/ivar/method is a `Proposal` — or a method name defined exactly once in the repo).
 
@@ -103,9 +114,9 @@ Edge: `{ from:, to:, type:, file:, line:, props: {} }` — `file`/`line` are the
 | `constant`                                                                 | `rb:Foo::BAR`                                                       |                                                                                                      |
 | `class`, `interface`, `enum`, `method`, `function`, `field`, `constant`    | `py:shop.orders.Order#pay`, `go:cmd.App#Run`, `cs:Shop.Order`       | other languages: `py go java kt scala cs php rs swift dart ex lua c cpp`                             |
 | `external`                                                                 | `rb:ActiveRecord::Base`, `rb:ActiveRecord::Base.where`              | referenced but not defined in the repo                                                               |
-| `table`, `column`                                                          | `db:proposals`, `db:proposals.title`                                | from `db/schema.rb`, or from model classes in other frameworks                                                                                  |
-| `route`                                                                    | `route:GET /trips/:id(.:format)`                                    | `props.helper`, `props.controller`, `props.action`; `PAGE` for routes in the browser                                                   |
-| `view`                                                                     | `view:app/views/trips/show.html.erb`                                | ERB, Django, Jinja, Blade, Twig, Razor and similar templates                                                                           |
+| `table`, `column`                                                          | `db:proposals`, `db:proposals.title`                                | from `db/schema.rb`, or from model classes in other frameworks                                       |
+| `route`                                                                    | `route:GET /trips/:id(.:format)`                                    | `props.helper`, `props.controller`, `props.action`; `PAGE` for routes in the browser                 |
+| `view`                                                                     | `view:app/views/trips/show.html.erb`                                | ERB, Django, Jinja, Blade, Twig, Razor and similar templates                                         |
 | `factory`                                                                  | `factory:proposal`                                                  | FactoryBot; `uses_factory` from `create(:x)`, associations, parents                                  |
 | `flag`                                                                     | `flag:magic_embed`                                                  | Flipper                                                                                              |
 | `i18n_key`                                                                 | `i18n:trips.show.title`                                             | definitions from `config/locales` and `**/locales/*.json`; `props.defined`                           |
