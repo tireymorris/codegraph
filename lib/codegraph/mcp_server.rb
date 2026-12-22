@@ -62,28 +62,38 @@ module Codegraph
         response = handle(message)
         @output.puts(JSON.generate(response)) if response
       rescue JSON::ParserError => e
-        @output.puts(JSON.generate({ jsonrpc: "2.0", id: nil, error: { code: -32_700, message: e.message } }))
+        @output.puts(JSON.generate(failure(nil, -32_700, e.message)))
       end
     end
 
     def handle(message)
+      return failure(nil, -32_600, "A request must be an object") unless message.is_a?(Hash)
+
       id = message["id"]
       return nil if id.nil?
+
+      params = message["params"] || {}
+      return failure(id, -32_602, "params must be an object") unless params.is_a?(Hash)
 
       result =
         case message["method"]
         when "initialize"
-          { protocolVersion: message.dig("params", "protocolVersion") || PROTOCOL_VERSION, capabilities: { tools: {} },
+          { protocolVersion: params["protocolVersion"] || PROTOCOL_VERSION, capabilities: { tools: {} },
             serverInfo: { name: "codegraph", version: "1.0.0" } }
         when "ping" then {}
         when "tools/list" then { tools: TOOLS.map { |name, description, properties, required| tool_schema(name, description, properties, required) } }
-        when "tools/call" then call_tool(message.dig("params", "name"), message.dig("params", "arguments") || {})
-        else return { jsonrpc: "2.0", id:, error: { code: -32_601, message: "Unknown method #{message['method']}" } }
+        when "tools/call" then call_tool(params["name"], params["arguments"] || {})
+        else return failure(id, -32_601, "Unknown method #{message['method']}")
         end
       { jsonrpc: "2.0", id:, result: }
+    rescue StandardError => e
+      warn e.full_message
+      failure(id, -32_603, "#{e.class}: #{e.message}")
     end
 
     private
+    def failure(id, code, message) = { jsonrpc: "2.0", id:, error: { code:, message: } }
+
     def monotonic = Process.clock_gettime(Process::CLOCK_MONOTONIC)
 
     def tool_schema(name, description, properties, required)
