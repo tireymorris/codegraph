@@ -51,6 +51,15 @@ module Codegraph
       edge
     end
 
+    def remove_edges(gone)
+      gone = Set.new.compare_by_identity.merge(gone)
+      return if gone.empty?
+
+      gone.each { |edge| [@out[edge[:from]], @in[edge[:to]]].each { |list| list&.reject! { gone.include?(it) } } }
+      @by_file.each_value { |list| list.reject! { |kind, item| kind == :edge && gone.include?(item) } }
+      @edges.reject! { gone.include?(it) }
+    end
+
     def out_edges(id, type: nil) = filter(@out[id], type)
 
     def in_edges(id, type: nil) = filter(@in[id], type)

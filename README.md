@@ -1,12 +1,50 @@
 # codegraph
 
-A better primitive for coding agents than text search: a graph of how a Rails codebase connects.
+A better primitive for coding agents than text search: a graph of how a codebase connects.
 
-Agents usually learn a codebase by grepping, reading and grepping again. But grep finds text, not meaning. It can't follow a route helper to its controller, see a method Rails generates, or tell one model's `status` from another's, and an empty result doesn't say whether nothing uses the code or grep couldn't see the link. codegraph works out those connections ahead of time, so "what uses this?", "how does A reach B?" and "what could this change break?" each take one call. Grep is still the right tool for exact text.
+Agents usually learn a codebase by grepping, reading and grepping again. But grep finds text, not meaning. It can't follow a route to its handler, see a method a framework generates, or tell one model's `status` from another's, and an empty result doesn't say whether nothing uses the code or grep couldn't see the link. codegraph works out those connections ahead of time, so "what uses this?", "how does A reach B?" and "what could this change break?" each take one call. Grep is still the right tool for exact text.
 
 ## What it covers
 
-Ruby/Rails and JS/TS, with Vue 2 and JSX, served read-only over MCP. Not read: Haml and Slim templates, `db/structure.sql`, engines outside `app` and `lib`. App conventions are inferred from the code rather than configured: service-style base classes (`def self.call = new.call` → the hook a subclass overrides), HTTP client modules (any module exporting two or more HTTP verbs, or a known HTTP package), js-routes imports, and translation wrappers (functions that forward their first argument to `t`).
+| language                   | frameworks                                                                                                                      |
+| -------------------------- | ------------------------------------------------------------------------------------------------------------------------------- |
+| Ruby                       | Rails (routes, models, callbacks, jobs, ERB, FactoryBot, Flipper, I18n)                                                         |
+| JavaScript, TypeScript     | React, Next.js, React Router, Remix, Vue, Vuex, Nuxt, Angular, Svelte, SvelteKit, Astro, Express, Fastify, Hono, Koa, NestJS |
+|                            | Prisma, TypeORM, Drizzle                                                                                                        |
+| Python                     | Django, Django REST framework, FastAPI, Flask, Flask-RESTful, SQLAlchemy, Celery                                                |
+| Java, Kotlin, Scala        | Spring, JPA, JAX-RS, Ktor, Exposed, Play, Scalatra                                                                                       |
+| C#                         | ASP.NET (controllers, minimal APIs, Razor), Entity Framework                                                                    |
+| PHP                        | Laravel (Eloquent, Blade), Symfony, Doctrine, Twig                                                                              |
+| Go                         | net/http, Chi, Gin, Echo, Fiber, GORM, xorm                                                                        |
+| Rust                       | axum, actix-web, Rocket, utoipa, Diesel                                                                                         |
+| Elixir, Swift, Dart        | Phoenix and Ecto; Vapor and Fluent; Flutter with GoRouter                                                                                  |
+| Lua, C, C++                | the language only                                                                                                               |
+
+Everything is served read-only over MCP. Languages can be mixed in one repo, and a `fetch("/orders")` in the browser links to the route that answers it. No compiler, build or network access is needed.
+
+Not read: Haml and Slim templates, `db/structure.sql`, Rails engines outside `app` and `lib`, MyBatis XML, the prefix given to `rocket.mount`, and routes whose path is only known when the program runs.
+
+In Rails apps, conventions are inferred from the code rather than configured: service-style base classes (`def self.call = new.call` → the hook a subclass overrides), HTTP client modules (any module exporting two or more HTTP verbs, or a known HTTP package), js-routes imports, and translation wrappers (functions that forward their first argument to `t`).
+
+## How accurate it is
+
+Compared with what each language's compiler-based indexer (SCIP) says about uses of a project's own functions:
+
+| project                    | language   | uses   | found | `exact` links that are right |
+| -------------------------- | ---------- | ------ | ----- | ---------------------------- |
+| immich (server)            | TypeScript | 20,265 | 99.3% | 100%                         |
+| node-express-realworld     | TypeScript | 98     | 100%  | 100%                         |
+| django-oscar               | Python     | 3,346  | 99.7% | 100%                         |
+| listmonk                   | Go         | 2,944  | 99.2% | 100%                         |
+| lemmy                      | Rust       | 1,668  | 99.4% | 100%                         |
+
+These projects were also used while building it, so expect somewhat less on code it has never seen. The other languages were checked by reading random samples from real projects, not against a compiler.
+
+Routes were compared with a plain text count of route declarations in 21 real apps, among them Gitea, Zulip, Polar, Jellyfin, BookStack, Vaultwarden, Plausible and GitBucket: 5,333 of 5,369 were found (99.3%). Some of the rest only set a prefix; the real misses are mostly Scala that the parser can't read and Ktor paths built at runtime.
+
+## Optional: a compiler's index
+
+Any `*.scip` file at the root, or up to two folders down, is read as well, and settles calls that types in the code don't reveal. Make one with [scip-typescript, scip-python, scip-go, rust-analyzer and others](https://github.com/scip-code/scip#tools-using-scip). Uses on lines that have changed since are ignored.
 
 ## Setup
 
@@ -45,7 +83,7 @@ The server loads `tmp/codegraph/graph.bin` (~2s) and rebuilds (~20s; per-file fa
 | `traverse`          | BFS along chosen edge types, in or out                                                                                                                                                                                  |
 | `path`              | shortest path between two nodes                                                                                                                                                                                         |
 | `impact`            | transitive dependents grouped by kind (specs, routes, views, components…)                                                                                                                                               |
-| `unused`            | dead-code candidates of any kind (methods, components, columns, tables, files, i18n keys…), unreferenced vs name-matched only vs spec-only; `kind: "route"` lists routes to missing actions and routes nothing links to |
+| `unused`            | dead-code candidates of any kind (methods, components, columns, tables, files, i18n keys…), unreferenced vs name-matched only vs spec-only vs callable by an outside parent class; `kind: "route"` lists routes to missing actions and routes nothing links to |
 | `outline`           | definitions in a file                                                                                                                                                                                                   |
 | `stats` / `reindex` |                                                                                                                                                                                                                         |
 
@@ -63,10 +101,11 @@ Edge: `{ from:, to:, type:, file:, line:, props: {} }` — `file`/`line` are the
 | `module`, `class`                                                          | `rb:Foo::Bar`                                                       | reopened classes share one node with many locations                                                  |
 | `method`                                                                   | `rb:Foo#bar` (instance), `rb:Foo.bar` (singleton)                   | `props.generated_by` for DSL-generated methods (association, column, scope, enum, attr, delegate, …) |
 | `constant`                                                                 | `rb:Foo::BAR`                                                       |                                                                                                      |
+| `class`, `interface`, `enum`, `method`, `function`, `field`, `constant`    | `py:shop.orders.Order#pay`, `go:cmd.App#Run`, `cs:Shop.Order`       | other languages: `py go java kt scala cs php rs swift dart ex lua c cpp`                             |
 | `external`                                                                 | `rb:ActiveRecord::Base`, `rb:ActiveRecord::Base.where`              | referenced but not defined in the repo                                                               |
-| `table`, `column`                                                          | `db:proposals`, `db:proposals.title`                                | from `db/schema.rb`                                                                                  |
-| `route`                                                                    | `route:GET /trips/:id(.:format)`                                    | `props.helper`, `props.controller`, `props.action`                                                   |
-| `view`                                                                     | `view:app/views/trips/show.html.erb`                                | ERB templates and partials                                                                           |
+| `table`, `column`                                                          | `db:proposals`, `db:proposals.title`                                | from `db/schema.rb`, or from model classes in other frameworks                                                                                  |
+| `route`                                                                    | `route:GET /trips/:id(.:format)`                                    | `props.helper`, `props.controller`, `props.action`; `PAGE` for routes in the browser                                                   |
+| `view`                                                                     | `view:app/views/trips/show.html.erb`                                | ERB, Django, Jinja, Blade, Twig, Razor and similar templates                                                                           |
 | `factory`                                                                  | `factory:proposal`                                                  | FactoryBot; `uses_factory` from `create(:x)`, associations, parents                                  |
 | `flag`                                                                     | `flag:magic_embed`                                                  | Flipper                                                                                              |
 | `i18n_key`                                                                 | `i18n:trips.show.title`                                             | definitions from `config/locales` and `**/locales/*.json`; `props.defined`                           |

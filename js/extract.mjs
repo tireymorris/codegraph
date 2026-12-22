@@ -1992,7 +1992,7 @@ function extractFile(rel) {
       const extractor = new ScriptExtractor(facts, {
         source,
         startLine: 1,
-        ts: /\.tsx?$/.test(rel),
+        ts: /\.[mc]?tsx?$/.test(rel),
         isVue: false,
         setup: false,
       }).run();

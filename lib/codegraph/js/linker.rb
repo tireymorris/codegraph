@@ -32,6 +32,7 @@ module Codegraph
         @facts = facts
         @graph = graph
         @aliases = vite_aliases
+        @modules = Modules.new(root)
         @import_cache = {}
         @export_cache = {}
       end
@@ -90,7 +91,7 @@ module Codegraph
       def resolve_specifier(from_file, spec)
         @import_cache[[from_file, spec]] ||= begin
           path = specifier_path(from_file, spec)
-          path ? file_for(path) : nil
+          (path && file_for(path)) || @modules.resolve(from_file, spec)
         end
       end
 

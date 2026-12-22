@@ -7,14 +7,12 @@ require "fileutils"
 require "json"
 require "open3"
 require_relative "linker"
+require_relative "modules"
 
 module Codegraph
   module JS
     # Extracts per-file facts with extract.mjs (cached by content digest) and links them into the graph.
     class Indexer
-      ROOTS = %w[app/javascript app/assets/javascripts spec/javascript stories src js lib test].freeze
-      EXTENSIONS = %w[js jsx mjs ts tsx vue].freeze
-      EXCLUDE = /(^|\/)(node_modules|coverage|builds?|vite-[^\/]+|dist)\//
       EXTRACTOR = File.expand_path("../../../js/extract.mjs", __dir__)
       BATCH_SIZE = 400
 
@@ -32,11 +30,7 @@ module Codegraph
         graph
       end
 
-      def files
-        ROOTS.flat_map { |dir| Dir.glob("#{dir}/**/*.{#{EXTENSIONS.join(',')}}", base: @root) }
-          .grep_v(EXCLUDE)
-          .sort
-      end
+      def files = Modules.new(@root).files.reject { it.end_with?(".svelte", ".astro") }
 
       def load_facts
         cache = read_cache
@@ -52,7 +46,7 @@ module Codegraph
       private
       def extract(files)
         files.each_slice(BATCH_SIZE).flat_map do |batch|
-          out, err, status = Open3.capture3("node", EXTRACTOR, @root, stdin_data: batch.join("\n"))
+          out, err, status = Open3.capture3("node", EXTRACTOR, File.expand_path(@root), stdin_data: batch.join("\n"), chdir: __dir__)
           raise "extract.mjs failed: #{err}" unless status.success?
 
           out.each_line.map do |line|
