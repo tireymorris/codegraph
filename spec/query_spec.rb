@@ -2,7 +2,7 @@ require "codegraph/query"
 require "codegraph/rails/locales"
 
 RSpec.describe Codegraph::Query do
-  subject(:query) { described_class.new(graph) }
+  let(:query) { described_class.new(graph) }
 
   let(:graph) do
     Codegraph::Graph.new.tap do |graph|
@@ -399,17 +399,24 @@ RSpec.describe Codegraph::Query do
       described_class.new(graph)
     end
 
-    it "rejects kinds, edge types, directions and blank searches it doesn't know" do
-      expect { query.unused(kind: "klass") }.to raise_error(ArgumentError, /klass.*class/)
-      expect { query.search(query: "trip", kind: "klass") }.to raise_error(ArgumentError, /klass/)
-      expect { query.references(target: "rb:Trip", types: ["calling"]) }.to raise_error(ArgumentError, /calling.*calls/)
-      expect { query.traverse(start: "rb:Trip", direction: "sideways") }.to raise_error(ArgumentError, /sideways/)
-      expect { query.search(query: " ") }.to raise_error(ArgumentError)
+    {
+      "an unused kind it doesn't know" => [:unused, { kind: "klass" }, /klass.*class/],
+      "a search kind it doesn't know" => [:search, { query: "trip", kind: "klass" }, /klass/],
+      "an edge type it doesn't know" => [:references, { target: "rb:Trip", types: ["calling"] }, /calling.*calls/],
+      "a direction it doesn't know" => [:traverse, { start: "rb:Trip", direction: "sideways" }, /sideways/],
+      "a blank search" => [:search, { query: " " }, nil]
+    }.each do |mistake, (tool, arguments, message)|
+      it "rejects #{mistake}" do
+        expect { query.public_send(tool, **arguments) }.to raise_error(ArgumentError, message)
+      end
     end
 
-    it "accepts a numeric string as a limit and rejects other limits" do
+    it "accepts a numeric string as a limit" do
       expect(query.search(query: "t", limit: "1")).to include("(limit 1)")
       expect(query.traverse(start: "rb:Trip", limit: "0")).to include("(limit 0)")
+    end
+
+    it "rejects other limits" do
       expect { query.search(query: "t", limit: -1) }.to raise_error(ArgumentError, /limit/)
       expect { query.traverse(start: "rb:Trip", limit: "few") }.to raise_error(ArgumentError, /limit/)
     end
@@ -430,6 +437,53 @@ RSpec.describe Codegraph::Query do
 
     it "says when both ends of a path are the same node" do
       expect(query.path(from: "rb:Trip", to: "rb:Trip")).to include("same node")
+    end
+  end
+
+  describe "names that several things share" do
+    let(:graph) do
+      Codegraph::Graph.new.tap do |graph|
+        graph.add_node("rb:Order#pay", kind: :method, name: "pay", lang: :ruby, file: "app/order.rb", line: 2)
+        graph.add_node("rb:Trip#pay", kind: :method, name: "pay", lang: :ruby, file: "app/trip.rb", line: 2)
+        graph.add_node("rb:Shop", kind: :class, name: "Shop", lang: :ruby, file: "app/shop.rb", line: 1)
+        graph.add_node("py:Shop", kind: :external, name: "Shop", lang: :python)
+      end
+    end
+
+    it "asks for an id, listing the choices" do
+      expect { query.describe(target: "pay") }.to raise_error(Codegraph::Query::NotFound, /Ambiguous "pay" \(2 matches\).*rb:Order#pay.*rb:Trip#pay/m)
+    end
+
+    it "takes the end of an id" do
+      expect(query.describe(target: "Trip#pay")).to include("rb:Trip#pay")
+    end
+
+    it "prefers the project's own" do
+      expect(query.describe(target: "Shop")).to include("rb:Shop")
+    end
+
+    it "says when nothing has the name" do
+      expect { query.describe(target: "gone") }.to raise_error(Codegraph::Query::NotFound, 'No node matches "gone". Try the search tool.')
+    end
+  end
+
+  describe "methods a computed send may reach" do
+    let(:graph) do
+      Codegraph::Graph.new.tap do |graph|
+        graph.add_node("rb:Shop", kind: :class, name: "Shop", lang: :ruby, file: "app/shop.rb", line: 1, dynamic_send: :any)
+        graph.add_node("rb:Shop#pay", kind: :method, name: "pay", lang: :ruby, file: "app/shop.rb", line: 2, owner: "Shop")
+        graph.add_node("rb:Late", kind: :class, name: "Late", lang: :ruby, file: "app/late.rb", line: 1)
+        graph.add_edge("rb:Late", "rb:Shop", :inherits)
+        graph.add_node("rb:Late#ship", kind: :method, name: "ship", lang: :ruby, file: "app/late.rb", line: 2, owner: "Late")
+        graph.add_node("rb:Trip#go", kind: :method, name: "go", lang: :ruby, file: "app/trip.rb", line: 2, owner: "Trip")
+      end
+    end
+
+    it "sets them apart, on the class and its subclasses" do
+      definite, dynamic = query.unused.split("dynamic send:")
+
+      expect(definite).to start_with("1 with no references").and include("rb:Trip#go")
+      expect(dynamic).to include("rb:Shop#pay", "rb:Late#ship")
     end
   end
 end

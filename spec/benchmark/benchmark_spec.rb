@@ -41,13 +41,17 @@ RSpec.describe Codegraph::Benchmark do
     expect(regressions(seconds: 5.9, nodes: { "method" => 11 }, compiler: { "uses" => 100, "found" => 100, "exact_wrong" => 0 }, routes: { "declared" => 5, "missed" => [] })).to be_empty
   end
 
-  it "reports what got worse" do
-    expect(regressions(nodes: { "method" => 9 })).to eq ["method items: 10 → 9"]
-    expect(regressions(links: { "calls exact" => 19, "calls heuristic" => 9 })).to eq ["calls exact links: 20 → 19"]
-    expect(regressions(compiler: { "uses" => 100, "found" => 98, "exact_wrong" => 0 })).to eq ["uses found: 99.0% → 98.0%"]
-    expect(regressions(compiler: { "uses" => 100, "found" => 99, "exact_wrong" => 1 })).to eq ["wrong exact links: 0 → 1"]
-    expect(regressions(routes: { "declared" => 5, "missed" => ["a.py:1 x", "a.py:9 y"] })).to eq ["route no longer found: a.py:9 y"]
-    expect(regressions(tools: { "calls" => 50, "problems" => ["crash: impact py:a"] })).to eq ["crash: impact py:a"]
+  {
+    "fewer items" => [{ nodes: { "method" => 9 } }, "method items: 10 → 9"],
+    "fewer exact links" => [{ links: { "calls exact" => 19, "calls heuristic" => 9 } }, "calls exact links: 20 → 19"],
+    "fewer uses found" => [{ compiler: { "uses" => 100, "found" => 98, "exact_wrong" => 0 } }, "uses found: 99.0% → 98.0%"],
+    "a new wrong link" => [{ compiler: { "uses" => 100, "found" => 99, "exact_wrong" => 1 } }, "wrong exact links: 0 → 1"],
+    "a lost route" => [{ routes: { "declared" => 5, "missed" => ["a.py:1 x", "a.py:9 y"] } }, "route no longer found: a.py:9 y"],
+    "a tool problem" => [{ tools: { "calls" => 50, "problems" => ["crash: impact py:a"] } }, "crash: impact py:a"]
+  }.each do |change, (result, message)|
+    it "reports #{change}" do
+      expect(regressions(**result)).to eq [message]
+    end
   end
 
   it "lets name-only guesses go" do
@@ -60,14 +64,21 @@ RSpec.describe Codegraph::Benchmark do
     expect(comparison.slower).to eq "indexing: 4.0s → 6.5s"
   end
 
-  it "names the items and links that went, but not a link that moved to a closer function" do
-    before = build_graph("a.py" => "def pay():\n    settle()\ndef settle(): pass\ndef gone(): pass\n")
-    after = build_graph("a.py" => "def pay():\n    settle()\ndef settle(): pass\n")
-    expect(Codegraph::Benchmark::Comparison.lost(before, after)).to eq ["item py:a.gone"]
+  describe "what was lost" do
+    let(:before) { build_graph("a.py" => "def pay():\n    settle()\ndef settle(): pass\ndef gone(): pass\n") }
 
-    moved = Marshal.load(Marshal.dump(before))
-    moved.edges.find { it[:type] == :calls }[:from] = "py:a.pay.inner"
-    expect(Codegraph::Benchmark::Comparison.lost(before, moved)).to be_empty
+    it "names the items that went" do
+      after = build_graph("a.py" => "def pay():\n    settle()\ndef settle(): pass\n")
+
+      expect(Codegraph::Benchmark::Comparison.lost(before, after)).to eq ["item py:a.gone"]
+    end
+
+    it "leaves out a link that moved to a closer function" do
+      moved = Marshal.load(Marshal.dump(before))
+      moved.edges.find { it[:type] == :calls }[:from] = "py:a.pay.inner"
+
+      expect(Codegraph::Benchmark::Comparison.lost(before, moved)).to be_empty
+    end
   end
 
   it "lists declared routes that have no route item" do

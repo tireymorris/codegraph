@@ -1,17 +1,7 @@
-require "tmpdir"
-require "codegraph/indexer"
-require "codegraph/query"
+require_relative "support/source_tree"
 
 RSpec.describe Codegraph::Indexer do
-  subject(:graph) do
-    Dir.mktmpdir do |root|
-      sources.each do |path, body|
-        FileUtils.mkdir_p(File.join(root, File.dirname(path)))
-        File.write(File.join(root, path), body)
-      end
-      described_class.new(root:, log: nil).build
-    end
-  end
+  let(:graph) { build_graph(sources) }
 
   let(:sources) do
     {
@@ -61,8 +51,7 @@ RSpec.describe Codegraph::Indexer do
 
   it "resolves importmap names, Stimulus controllers and script tags" do
     expect(users("js:app/javascript/models/cookie.js")).to include("js:app/javascript/application.js")
-    expect(unused("js_module").lines.drop(1).join).to include("stale.js")
-    expect(unused("js_module").lines.first).to start_with("2 with no references")
+    expect(unused("js_module")).to start_with("2 with no references").and include("stale.js")
   end
 
   it "follows JSX elements to their components" do
@@ -76,9 +65,11 @@ RSpec.describe Codegraph::Indexer do
     expect(unused("js_function")).not_to include("Chart.componentDidMount")
   end
 
-  it "indexes an app without app/javascript" do
-    sources.reject! { |path, _| path.start_with?("app/javascript", "config/importmap") }
+  context "without app/javascript" do
+    let(:sources) { super().reject { |path, _| path.start_with?("app/javascript", "config/importmap") } }
 
-    expect(graph.node?("rb:RefreshJob")).to be(true)
+    it "indexes the rest" do
+      expect(graph.node?("rb:RefreshJob")).to be(true)
+    end
   end
 end

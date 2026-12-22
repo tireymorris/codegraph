@@ -1,19 +1,9 @@
-require "tmpdir"
-require "codegraph/graph"
-require "codegraph/ruby/extractor"
-require "codegraph/ruby/linker"
-require "codegraph/rails/schema"
-require "codegraph/rails/routes"
-require "codegraph/rails/views"
-require "codegraph/query"
+require_relative "../support/source_tree"
 
 RSpec.describe Codegraph::Ruby::Linker do
-  subject(:graph) do
+  let(:graph) do
     Dir.mktmpdir do |root|
-      sources.merge("db/schema.rb" => schema, "config/routes.rb" => routes).each do |path, body|
-        FileUtils.mkdir_p(File.join(root, File.dirname(path)))
-        File.write(File.join(root, path), body)
-      end
+      write_sources(root, sources.merge("db/schema.rb" => schema, "config/routes.rb" => routes))
       views = Codegraph::Rails::Views.new(root:)
       facts = sources.keys.grep(/\.rb\z/).index_with { |path| Codegraph::Ruby::Extractor.extract(sources[path], file: path) }
       sources.keys.grep(/\.erb\z/).each { |path| facts[path] = Codegraph::Ruby::Extractor.extract(views.to_ruby(sources[path]), file: path, view: true) }
@@ -126,7 +116,7 @@ RSpec.describe Codegraph::Ruby::Linker do
 
   it "links factory call sites and implicit factory associations" do
     expect(edge?("spec:spec/models/order_spec.rb", "factory:order", :uses_factory)).to be(true)
-    expect(graph.in_edges("factory:user", type: :uses_factory)).not_to be_empty
+    expect(graph.in_edges("factory:user", type: :uses_factory).pluck(:file, :line)).to eq [["spec/factories/orders.rb", 3]]
   end
 
   it "resolves controller lazy translation keys to controller.action" do
@@ -439,30 +429,30 @@ RSpec.describe Codegraph::Ruby::Linker do
       }
     end
 
-    def sources_of(id) = graph.in_edges(id).reject { it[:type] == :contains }.map { [it[:from], it[:type]] }
+    def uses_of(id) = graph.in_edges(id).reject { it[:type] == :contains }.map { [it[:from], it[:type]] }
 
     it "binds a call to every type its receiver can have" do
-      expect(sources_of("rb:QuoteA#price")).to include(["rb:Trip#total", :calls], ["rb:Trip#picked", :calls])
-      expect(sources_of("rb:QuoteB#price")).to include(["rb:Trip#total", :calls])
-      expect(sources_of("rb:QuoteC#price")).to include(["rb:Trip#picked", :calls])
+      expect(uses_of("rb:QuoteA#price")).to include(["rb:Trip#total", :calls], ["rb:Trip#picked", :calls])
+      expect(uses_of("rb:QuoteB#price")).to include(["rb:Trip#total", :calls])
+      expect(uses_of("rb:QuoteC#price")).to include(["rb:Trip#picked", :calls])
     end
 
     it "treats `self.x ||= y` as a read and a write" do
-      expect(sources_of("rb:Trip#due_at=")).to include(["rb:Trip#schedule", :calls])
-      expect(sources_of("rb:Trip#due_at")).to include(["rb:Trip#schedule", :calls])
+      expect(uses_of("rb:Trip#due_at=")).to include(["rb:Trip#schedule", :calls])
+      expect(uses_of("rb:Trip#due_at")).to include(["rb:Trip#schedule", :calls])
     end
 
     it "links a delegate to the method it goes through" do
-      expect(sources_of("rb:Trip#fallback")).to include(["rb:Trip#fallback_price", :calls])
+      expect(uses_of("rb:Trip#fallback")).to include(["rb:Trip#fallback_price", :calls])
     end
 
     it "links constructors, including through an inherited factory method" do
-      expect(sources_of("rb:Exporter#initialize")).to include(["rb:Exporter.run", :calls])
-      expect(sources_of("rb:CsvExporter#initialize")).to include(["rb:Runner#go", :dispatches])
+      expect(uses_of("rb:Exporter#initialize")).to include(["rb:Exporter.run", :calls])
+      expect(uses_of("rb:CsvExporter#initialize")).to include(["rb:Runner#go", :dispatches])
     end
 
     it "links a raised error's constructor" do
-      expect(sources_of("rb:Rejected#initialize")).to include(["rb:Runner#fail_loudly", :calls])
+      expect(uses_of("rb:Rejected#initialize")).to include(["rb:Runner#fail_loudly", :calls])
     end
 
     it "keeps a delegate to an unknown type as a name-only site" do
@@ -470,11 +460,11 @@ RSpec.describe Codegraph::Ruby::Linker do
     end
 
     it "links constants read through self.class to subclass definitions" do
-      expect(sources_of("rb:CsvExporter::BASENAME")).to include(["rb:Exporter#name", :references])
+      expect(uses_of("rb:CsvExporter::BASENAME")).to include(["rb:Exporter#name", :references])
     end
 
     it "calls CurrentAttributes instance methods through the class" do
-      expect(sources_of("rb:Current#pdf?")).to include(["rb:Exporter#pdf", :calls])
+      expect(uses_of("rb:Current#pdf?")).to include(["rb:Exporter#pdf", :calls])
     end
   end
 

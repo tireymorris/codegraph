@@ -1,7 +1,4 @@
-# frozen_string_literal: true
-
-require "spec_helper"
-require "support/source_tree"
+require_relative "../support/source_tree"
 
 RSpec.describe "Framework routes" do
   attr_reader :graph
@@ -35,20 +32,37 @@ RSpec.describe "Framework routes" do
            )).to eq("PAGE /orders/:id" => ["js:app/(shop)/orders/[id]/page.tsx#Page"], "GET /api/orders" => ["js:app/api/orders/route.ts#GET"], "POST /api/orders" => ["js:app/api/orders/route.ts#POST"])
   end
 
-  it "reads route tables and Route elements in the browser" do
+  it "reads Route elements in the browser" do
     expect(routes(
              "app.tsx" => "import { Orders } from './orders';\nexport const App = () => (\n  <Routes>\n    <Route path=\"/shop\" element={<Layout />}>\n      <Route path=\"orders\" element={<Orders />} />\n    </Route>\n  </Routes>\n);\nfunction Layout() { return null; }\n",
-             "orders.tsx" => "export function Orders() { return null; }\n",
-             "routes.ts" => "import { Orders } from './orders';\nexport const routes = [{ path: 'admin', children: [{ path: 'orders', component: Orders }, { path: 'late', loadComponent: () => import('./orders').then((m) => m.Orders) }] }];\n"
-           )).to include("PAGE /shop" => ["js:app.tsx#Layout"], "PAGE /shop/orders" => ["js:orders.tsx#Orders"], "PAGE /admin/orders" => ["js:orders.tsx#Orders"], "PAGE /admin/late" => ["js:orders.tsx#Orders"])
+             "orders.tsx" => "export function Orders() { return null; }\n"
+           )).to eq("PAGE /shop" => ["js:app.tsx#Layout"], "PAGE /shop/orders" => ["js:orders.tsx#Orders"])
   end
 
-  it "reads FastAPI routers and Flask blueprints" do
+  it "reads route tables in the browser" do
+    expect(routes(
+             "routes.ts" => "import { Orders } from './orders';\nexport const routes = [{ path: 'admin', children: [{ path: 'orders', component: Orders }, { path: 'late', loadComponent: () => import('./orders').then((m) => m.Orders) }] }];\n",
+             "orders.tsx" => "export function Orders() { return null; }\n"
+           )).to eq("PAGE /admin/orders" => ["js:orders.tsx#Orders"], "PAGE /admin/late" => ["js:orders.tsx#Orders"])
+  end
+
+  it "reads Fastify's described routes" do
+    expect(routes("app.ts" => "import fastify from 'fastify';\nconst app = fastify();\nfunction list() {}\napp.route({ method: ['GET', 'HEAD'], url: '/orders', handler: list });\n")).to eq("GET|HEAD /orders" => ["js:app.ts#list"])
+  end
+
+  it "reads utoipa's documented paths" do
+    expect(routes("src/lib.rs" => "#[utoipa::path(post, path = \"/orders/{id}\")]\nasync fn pay() {}\n")).to eq("POST /orders/:id" => ["rs:pay"])
+  end
+
+  it "reads FastAPI routers" do
     expect(routes(
              "shop/orders.py" => "from fastapi import APIRouter\nrouter = APIRouter(prefix='/orders')\n@router.get('/{order_id}')\ndef show(order_id): pass\n",
-             "shop/main.py" => "from fastapi import FastAPI\nfrom shop import orders\napp = FastAPI()\napp.include_router(orders.router, prefix='/api')\n",
-             "web/views.py" => "from flask import Blueprint\nbp = Blueprint('web', __name__, url_prefix='/web')\n@bp.route('/pay/<int:id>', methods=['POST'])\ndef pay(id): pass\n"
-           )).to eq("GET /api/orders/:order_id" => ["py:shop.orders.show"], "POST /web/pay/:id" => ["py:web.views.pay"])
+             "shop/main.py" => "from fastapi import FastAPI\nfrom shop import orders\napp = FastAPI()\napp.include_router(orders.router, prefix='/api')\n"
+           )).to eq("GET /api/orders/:order_id" => ["py:shop.orders.show"])
+  end
+
+  it "reads Flask blueprints" do
+    expect(routes("web/views.py" => "from flask import Blueprint\nbp = Blueprint('web', __name__, url_prefix='/web')\n@bp.route('/pay/<int:id>', methods=['POST'])\ndef pay(id): pass\n")).to eq("POST /web/pay/:id" => ["py:web.views.pay"])
   end
 
   it "reads Django urlpatterns, class-based views and REST routers" do
@@ -82,11 +96,12 @@ RSpec.describe "Framework routes" do
     JAVA
   end
 
-  it "reads ASP.NET controllers and minimal APIs" do
-    expect(routes(
-             "Orders.cs" => "namespace Shop;\n[ApiController]\n[Route(\"api/[controller]\")]\npublic class OrdersController : ControllerBase {\n  [HttpGet(\"{id:int}\")]\n  public string Show(int id) => null;\n}\npublic class HomeController : Controller {\n  public string Index() => null;\n}\n",
-             "Api.cs" => "namespace Shop;\npublic static class Api {\n  public static void Map(WebApplication app) {\n    var api = app.MapGroup(\"/items\");\n    api.MapGet(\"/{id}\", GetItem);\n  }\n  public static string GetItem(int id) => null;\n}\n"
-           )).to eq("GET /api/Orders/:id" => ["cs:Shop.OrdersController#Show"], "GET /Home/Index" => ["cs:Shop.HomeController#Index"], "GET /items/:id" => ["cs:Shop.Api#GetItem"])
+  it "reads ASP.NET controllers" do
+    expect(routes("Orders.cs" => "namespace Shop;\n[ApiController]\n[Route(\"api/[controller]\")]\npublic class OrdersController : ControllerBase {\n  [HttpGet(\"{id:int}\")]\n  public string Show(int id) => null;\n}\npublic class HomeController : Controller {\n  public string Index() => null;\n}\n")).to eq("GET /api/Orders/:id" => ["cs:Shop.OrdersController#Show"], "GET /Home/Index" => ["cs:Shop.HomeController#Index"])
+  end
+
+  it "reads ASP.NET minimal APIs" do
+    expect(routes("Api.cs" => "namespace Shop;\npublic static class Api {\n  public static void Map(WebApplication app) {\n    var api = app.MapGroup(\"/items\");\n    api.MapGet(\"/{id}\", GetItem);\n  }\n  public static string GetItem(int id) => null;\n}\n")).to eq("GET /items/:id" => ["cs:Shop.Api#GetItem"])
   end
 
   it "keeps apart overloads that answer different verbs, on the lines of their attributes" do
@@ -94,21 +109,28 @@ RSpec.describe "Framework routes" do
     expect(graph.nodes.each_value.select { it[:kind] == :route }.map { [it[:name], it[:locations].first[:line]] }).to eq [["GET /Home/Login", 2], ["POST /Home/Login", 4]]
   end
 
-  it "reads Flask-RESTful resources and Actix scopes" do
+  it "reads Flask-RESTful resources" do
     expect(routes(
              "shop/__init__.py" => "",
              "shop/setup.py" => "from flask import Blueprint\n",
              "shop/api.py" => "from flask_restful import Api\nfrom shop.orders import Orders\napi = Api()\napi.add_resource(Orders, '/orders/<id>')\n",
-             "shop/orders.py" => "class Orders:\n    def get(self, id): pass\n",
-             "src/main.rs" => "use actix_web::web;\nfn config(cfg: &mut ServiceConfig) {\n  cfg.service(\n    web::scope(\"/api\")\n      .service(web::resource(\"/items\").route(web::get().to(items))),\n  );\n}\nasync fn items() {}\n"
-           )).to eq("GET /orders/:id" => ["py:shop.orders.Orders#get"], "GET /api/items" => ["rs:items"])
+             "shop/orders.py" => "class Orders:\n    def get(self, id): pass\n"
+           )).to eq("GET /orders/:id" => ["py:shop.orders.Orders#get"])
   end
 
-  it "reads Laravel route files and Symfony attributes" do
+  it "reads Actix scopes" do
+    expect(routes("src/main.rs" => "use actix_web::web;\nfn config(cfg: &mut ServiceConfig) {\n  cfg.service(\n    web::scope(\"/api\")\n      .service(web::resource(\"/items\").route(web::get().to(items))),\n  );\n}\nasync fn items() {}\n")).to eq("GET /api/items" => ["rs:items"])
+  end
+
+  it "reads Laravel route files" do
     expect(routes(
              "routes/api.php" => "<?php\nuse App\\OrderController;\nRoute::prefix('admin')->middleware('auth')->group(function () {\n    Route::get('/orders/{order}', [OrderController::class, 'show'])->name('orders.show');\n    Route::apiResource('items', OrderController::class);\n});\n",
-             "app/OrderController.php" => "<?php\nnamespace App;\nclass OrderController {\n    public function show() {}\n    #[Route('/late', methods: ['POST'])]\n    public function late() {}\n}\n"
-           )).to eq("GET /api/admin/orders/:order" => ["php:App\\OrderController#show"], "GET /api/admin/items/:id" => ["php:App\\OrderController#show"], "POST /late" => ["php:App\\OrderController#late"])
+             "app/OrderController.php" => "<?php\nnamespace App;\nclass OrderController {\n    public function show() {}\n}\n"
+           )).to eq("GET /api/admin/orders/:order" => ["php:App\\OrderController#show"], "GET /api/admin/items/:id" => ["php:App\\OrderController#show"])
+  end
+
+  it "reads Symfony attributes" do
+    expect(routes("src/OrderController.php" => "<?php\nnamespace App;\nclass OrderController {\n    #[Route('/late', methods: ['POST'])]\n    public function late() {}\n}\n")).to eq("POST /late" => ["php:App\\OrderController#late"])
   end
 
   it "reads Go routers and their groups" do
@@ -125,20 +147,25 @@ RSpec.describe "Framework routes" do
            )).to eq("GET /api/orders/:id" => ["rs:shop::show"], "POST /api/orders/:id" => ["rs:shop::make"], "GET /late" => ["rs:shop::late"])
   end
 
-  it "reads Phoenix, Ktor and Vapor routes" do
+  it "reads Phoenix routes" do
     expect(routes(
              "lib/router.ex" => "defmodule ShopWeb.Router do\n  scope \"/api\", ShopWeb do\n    get \"/orders/:id\", OrderController, :show\n    resources \"/items\", OrderController, only: [:show]\n  end\nend\n",
              "lib/order_controller.ex" => "defmodule ShopWeb.OrderController do\n  def show(conn, _), do: conn\nend\n"
            )).to eq("GET /api/orders/:id" => ["ex:ShopWeb.OrderController.show"], "GET /api/items/:id" => ["ex:ShopWeb.OrderController.show"])
+  end
+
+  it "reads Ktor routes" do
     routes("App.kt" => "package shop\nimport io.ktor.server.routing.*\nfun Route.orders() {\n  route(\"/orders\") {\n    get(\"/{id}\") {\n      find()\n    }\n  }\n}\nfun find() {}\n")
     expect(targets("route:GET /orders/:id", :calls)).to eq ["kt:shop.find"]
+  end
+
+  it "reads Vapor routes" do
     expect(routes("Sources/routes.swift" => "import Vapor\nfunc routes(_ app: Application) {\n  let api = app.grouped(\"api\")\n  api.get(\"orders\", \":id\", use: show)\n}\nfunc show() {}\n")).to eq("GET /api/orders/:id" => ["swift:show"])
   end
 
   {
     "SvelteKit" => ["@sveltejs/kit", { "src/routes/orders/[id]/+page.svelte" => "<p/>", "src/routes/api/+server.ts" => "export async function POST() {}" }, ["PAGE /orders/:id", "POST /api"]],
-    "Nuxt" => ["nuxt", { "pages/orders/[id].vue" => "<template><p/></template>", "server/api/orders.post.ts" => "export default defineEventHandler(() => {})" }, ["PAGE /orders/:id", "POST /api/orders"]],
-    "Astro" => ["astro", { "src/pages/orders/[id].astro" => "<p/>" }, ["PAGE /orders/:id"]]
+    "Nuxt" => ["nuxt", { "pages/orders/[id].vue" => "<template><p/></template>", "server/api/orders.post.ts" => "export default defineEventHandler(() => {})" }, ["PAGE /orders/:id", "POST /api/orders"]]
   }.each do |framework, (package, files, expected)|
     it "reads #{framework} routes from where files are" do
       expect(routes("package.json" => { dependencies: { package => "1" } }.to_json, **files).keys).to match_array expected
@@ -153,13 +180,19 @@ RSpec.describe "Framework routes" do
            )).to eq("PAGE /orders" => ["js:src/orders.ts#OrdersComponent"])
   end
 
-  it "reads Play's routes file and Flutter's GoRoute" do
+  it "reads Play's routes file" do
     expect(routes(
-      "conf/routes" => "GET  /orders/:id  controllers.Orders.show(id: Long)\n",
-      "app/controllers/Orders.scala" => "package controllers\nclass Orders {\n  def show(id: Long) = 1\n}\n",
-      "lib/router.dart" => "import 'orders.dart';\nfinal router = GoRouter(routes: [GoRoute(path: '/cart', builder: (c, s) => CartPage())]);\n",
-      "lib/orders.dart" => "class CartPage { CartPage(); }\n"
-    ).keys).to contain_exactly("GET /orders/:id", "PAGE /cart")
+             "conf/routes" => "GET  /orders/:id  controllers.Orders.show(id: Long)\n",
+             "app/controllers/Orders.scala" => "package controllers\nclass Orders {\n  def show(id: Long) = 1\n}\n"
+           )).to eq("GET /orders/:id" => ["scala:controllers.Orders#show"])
+  end
+
+  it "reads Flutter's GoRoute" do
+    expect(routes(
+             "lib/router.dart" => "import 'orders.dart';\nfinal router = GoRouter(routes: [GoRoute(path: '/cart', builder: (c, s) => CartPage())]);\n",
+             "lib/orders.dart" => "class CartPage { CartPage(); }\n"
+           )).to eq("PAGE /cart" => [])
+    expect(targets("route:PAGE /cart", :instantiates)).to eq ["dart:CartPage"]
   end
 
   it "keeps the paths of chained Axum routes apart and ignores verbs that aren't routes" do

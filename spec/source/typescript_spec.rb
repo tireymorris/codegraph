@@ -1,11 +1,6 @@
-# frozen_string_literal: true
-
-require "spec_helper"
-require "support/source_tree"
+require_relative "../support/source_tree"
 
 RSpec.describe "TypeScript with types" do
-  include SourceTree
-
   attr_reader :graph
 
   def callees(from, files)
@@ -67,7 +62,7 @@ RSpec.describe "TypeScript with types" do
     graph = build_graph("a.ts" => "import { Controller } from '@hotwired/stimulus';\nexport class Menu extends Controller {}\nexport class Lost extends Error {}\n")
     parents = graph.edges.select { it[:type] == :inherits }.pluck(:to)
     expect(parents).to contain_exactly("pkg:@hotwired/stimulus#Controller", "js:Error")
-    expect(parents).to all(satisfy { graph.node?(it) })
+    expect(parents.reject { graph.node?(it) }).to be_empty
   end
 
   it "gives a class made inside a function a node of its own" do

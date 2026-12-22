@@ -2,7 +2,7 @@ require_relative "../support/source_tree"
 
 # The same small program in every language: a service holds a finder, whose implementation inherits `close`.
 RSpec.describe "Typed languages" do
-  subject(:graph) { build_graph(sources) }
+  let(:graph) { build_graph(sources) }
 
   shared_examples "a typed language" do |service:, finder:, store:, base:, order:, constant:|
     it "resolves calls through fields, return types, collections and inheritance" do

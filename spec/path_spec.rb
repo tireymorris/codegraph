@@ -2,7 +2,7 @@ require "codegraph/query"
 require_relative "support/source_tree"
 
 RSpec.describe "Paths through a shared base class" do
-  subject(:query) { Codegraph::Query.new(build_graph("app.rb" => <<~RUBY)) }
+  let(:query) { Codegraph::Query.new(build_graph("app.rb" => <<~RUBY)) }
     class Base
       def run = work
       def work = raise

@@ -1,14 +1,9 @@
-require "tmpdir"
-require "codegraph/graph"
-require "codegraph/js/indexer"
+require_relative "../support/source_tree"
 
 RSpec.describe Codegraph::JS::Indexer do
-  subject(:graph) do
+  let(:graph) do
     Dir.mktmpdir do |root|
-      sources.each do |path, body|
-        FileUtils.mkdir_p(File.join(root, File.dirname(path)))
-        File.write(File.join(root, path), body)
-      end
+      write_sources(root, sources)
       described_class.new(root:, cache_dir: File.join(root, "tmp/js")).index(Codegraph::Graph.new)
     end
   end
@@ -85,7 +80,7 @@ RSpec.describe Codegraph::JS::Indexer do
   end
 
   it "counts a getter read followed by a method call as a use of the getter" do
-    expect(graph.in_edges("vuex:getter:orders")).not_to be_empty
+    expect(graph.in_edges("vuex:getter:orders", type: :maps_getter).pluck(:from)).to eq ["js:app/javascript/store.js#default.getters.titles"]
   end
 
   it "records fetched URL patterns with params" do

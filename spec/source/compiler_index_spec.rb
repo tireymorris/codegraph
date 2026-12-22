@@ -1,7 +1,7 @@
 require_relative "../support/source_tree"
 
 RSpec.describe "A compiler's SCIP index" do
-  subject(:graph) { build_graph("shop.py" => source, "index.scip" => index) }
+  let(:graph) { build_graph("shop.py" => source, "index.scip" => index) }
 
   let(:source) { "class Order:\n    def pay(self): pass\n\ndef checkout(order):\n    order.pay()\n" }
   let(:index) { field(2, field(1, "shop.py") + occurrence(1, "shop 1 shop/Order#pay().", definition: true) + occurrence(call_line, "shop 1 shop/Order#pay().")) }

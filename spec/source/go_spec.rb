@@ -1,7 +1,7 @@
 require_relative "../support/source_tree"
 
 RSpec.describe "Go" do
-  subject(:graph) { build_graph(sources) }
+  let(:graph) { build_graph(sources) }
 
   let(:sources) do
     {
