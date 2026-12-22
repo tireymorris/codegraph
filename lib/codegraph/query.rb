@@ -218,14 +218,20 @@ module Codegraph
       seen = { node[:id] => 0 }
       frontier = impact_seeds(node)
       frontier.each { seen[it] ||= 0 }
+      frontier = frontier.map { [it, owner_of(it)] }
+      visited = frontier.to_set
+      related = Hash.new { |known, owner| known[owner] = [owner, *ancestors(owner), *descendants(owner)].to_set { bare(it) } }
       depth.to_i.times do |level|
         next_frontier = []
-        frontier.each do |id|
+        frontier.each do |id, owner|
           dependents(id).each do |edge|
-            next if seen.key?(edge[:from])
+            next if other_subclass?(edge, owner_of(id), owner, related)
 
-            seen[edge[:from]] = level + 1
-            next_frontier << edge[:from]
+            step = [edge[:from], class_after(edge, owner)]
+            next unless visited.add?(step)
+
+            seen[edge[:from]] ||= level + 1
+            next_frontier << step
           end
         end
         frontier = next_frontier
@@ -473,6 +479,26 @@ module Codegraph
       node = @graph.node(id)
       found = @graph.in_edges(id).select { IMPACT_EDGES.include?(it[:type]) || edge_to_name?(it) }
       node ? found | incoming_usages(node).select { IMPACT_EDGES.include?(it[:type]) } : found
+    end
+
+    def owner_of(id)
+      node = @graph.node(id)
+      owner_id(node) if node && node[:props][:owner]
+    end
+
+    # A base class's method is called on all its subclasses; calls on ones unrelated to `owner` don't matter.
+    def other_subclass?(edge, base, owner, related)
+      return false if base.nil? || base == owner
+
+      receiver = edge[:type] == :super ? owner_of(edge[:from])&.then { bare(it) } : edge[:props][:receiver]
+      receiver.present? && related[base].include?(receiver) && related[owner].exclude?(receiver)
+    end
+
+    # A base method calling its own method still runs on the subclass the walk came from.
+    def class_after(edge, owner)
+      caller_owner = owner_of(edge[:from])
+      on_self = caller_owner && edge[:props][:receiver] == bare(caller_owner)
+      on_self && owner && ancestors(owner).include?(caller_owner) ? owner : caller_owner
     end
 
     def edge_to_name?(edge) = edge[:to].start_with?("name:")
