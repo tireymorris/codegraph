@@ -160,7 +160,7 @@ module Codegraph
       def visit_def(node, ctx)
         module_function = @visibility[[ctx.scope, false]] == :module_function && !ctx.sclass
         singleton = [node.receiver.is_a?(Prism::SelfNode), ctx.sclass, module_function].any?
-        env = param_env(node.parameters)
+        env = param_env(node.parameters, constructor: node.name == :initialize)
         index = @facts[:methods].size
         @facts[:methods] << {
           scope: ctx.scope, name: node.name.to_s, singleton:, line: node.location.start_line,
@@ -458,7 +458,15 @@ module Codegraph
         class_args = record_class_name_strings(args, ctx)
         @facts[:calls] << call_fact(name, receiver, node, ctx, args: args.size, safe: node.safe_navigation?,
                                                                class_arg: class_args.first, columns: column_args(node, args, ctx),
-                                                               policy: policy_args(node, args, ctx), **named_in(node, args, ctx))
+                                                               policy: policy_args(node, args, ctx), **passed_args(receiver, args, ctx), **named_in(node, args, ctx))
+      end
+
+      # What a call on a class, or on `self`, hands over: it may end up in a constructor.
+      def passed_args(receiver, args, ctx)
+        return { forwards: true } if receiver == [:self] && args.first.is_a?(Prism::ForwardingArgumentsNode)
+        return {} unless receiver&.first == :const
+
+        { passed: args.take_while { !it.is_a?(Prism::SplatNode) }.map { type_of(it, ctx) } }
       end
 
       def visit_runner(node, ctx)
@@ -777,6 +785,12 @@ module Codegraph
         end
       end
 
+      # `order.with_lock { charge }` is the charge, not the order.
+      def block_value(node, receiver, ctx)
+        param = block_param_names(node.block).first
+        type_of(node.block.body, param ? ctx.with(env: ctx.env.merge(param => receiver)) : ctx)
+      end
+
       def call_type(node, ctx)
         name = node.name
         args = node.arguments&.arguments || []
@@ -793,7 +807,8 @@ module Codegraph
         return nil unless receiver
         return [:new, receiver] if name == :new
         return receiver if name == :set && receiver[0] == :const
-        return receiver if SELF_YIELDERS.include?(name) || %i[presence itself freeze dup clone reload lock! tap].include?(name)
+        return receiver if %i[presence itself freeze dup clone reload lock! tap].include?(name)
+        return block_value(node, receiver, ctx) if SELF_YIELDERS.include?(name) && node.block.is_a?(Prism::BlockNode)
 
         [:call, receiver, name.to_s]
       end
@@ -924,8 +939,12 @@ module Codegraph
         end
       end
 
-      def param_env(params)
-        param_names(params).index_with { |name| [:named, name] }
+      def param_env(params, constructor: false)
+        env = param_names(params).index_with { |name| [:named, name] }
+        return env unless constructor && params
+
+        [*params.requireds, *params.optionals].each_with_index { |param, position| env[param.name.to_s] = [:param, param.name.to_s, position] if param.respond_to?(:name) }
+        env
       end
 
       def param_names(params)

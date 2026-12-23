@@ -98,7 +98,7 @@
     }
   },
   "codegraph": {
-    "seconds": 1.4,
+    "seconds": 1.8,
     "nodes": {
       "class": 77,
       "constant": 189,
@@ -117,8 +117,8 @@
     },
     "links": {
       "calls exact": 4866,
-      "calls heuristic": 1842,
-      "calls inferred": 195,
+      "calls heuristic": 1780,
+      "calls inferred": 342,
       "calls_unresolved": 954,
       "contains": 2639,
       "dispatches heuristic": 24,
@@ -135,7 +135,7 @@
       "super": 18,
       "tests": 4
     },
-    "digest": "9478842b",
+    "digest": "05055fd9",
     "tools": {
       "calls": 1160,
       "problems": []
@@ -729,7 +729,7 @@
     }
   },
   "jekyll": {
-    "seconds": 0.8,
+    "seconds": 0.9,
     "nodes": {
       "class": 179,
       "constant": 79,
@@ -746,12 +746,12 @@
     "links": {
       "alias_of": 12,
       "calls exact": 2372,
-      "calls heuristic": 631,
-      "calls inferred": 320,
+      "calls heuristic": 516,
+      "calls inferred": 487,
       "calls_unresolved": 78,
       "contains": 1589,
       "delegates_to": 4,
-      "dispatches heuristic": 82,
+      "dispatches heuristic": 84,
       "extends": 13,
       "includes": 16,
       "inherits": 119,
@@ -763,7 +763,7 @@
       "references inferred": 2,
       "super": 3
     },
-    "digest": "8a6f2aff",
+    "digest": "d0a910ff",
     "tools": {
       "calls": 881,
       "problems": []
@@ -940,8 +940,8 @@
       "builds": 18,
       "callback": 138,
       "calls exact": 2654,
-      "calls heuristic": 1347,
-      "calls inferred": 2229,
+      "calls heuristic": 1328,
+      "calls inferred": 2276,
       "calls_unresolved": 46,
       "contains": 3296,
       "delegates_to": 1,
@@ -960,7 +960,7 @@
       "maps_to_column": 958,
       "mounts": 2,
       "prepends": 2,
-      "reads_column": 515,
+      "reads_column": 516,
       "references": 3723,
       "references heuristic": 22,
       "renders": 381,
@@ -971,7 +971,7 @@
       "uses_route": 341,
       "writes_column": 454
     },
-    "digest": "a52ac957",
+    "digest": "f14021d0",
     "tools": {
       "calls": 1548,
       "problems": []
@@ -1000,7 +1000,7 @@
     }
   },
   "mastodon": {
-    "seconds": 16.3,
+    "seconds": 15.3,
     "nodes": {
       "asset": 208,
       "class": 1394,
@@ -1030,12 +1030,12 @@
       "association": 373,
       "backed_by": 155,
       "callback": 897,
-      "calls exact": 22218,
-      "calls heuristic": 7189,
-      "calls inferred": 2316,
+      "calls exact": 22219,
+      "calls heuristic": 6824,
+      "calls inferred": 2854,
       "calls_unresolved": 2468,
       "contains": 26541,
-      "delegates_to": 101,
+      "delegates_to": 106,
       "dispatches exact": 380,
       "dispatches heuristic": 699,
       "exports": 2868,
@@ -1047,12 +1047,12 @@
       "instantiates": 36,
       "instantiates exact": 2564,
       "instantiates heuristic": 13,
-      "instantiates inferred": 4,
+      "instantiates inferred": 19,
       "maps_to_column": 4353,
       "mounts": 15,
       "overrides": 417,
-      "reads_column": 1522,
-      "references": 34194,
+      "reads_column": 1536,
+      "references": 34195,
       "references heuristic": 637,
       "references inferred": 117,
       "renders": 56,
@@ -1063,9 +1063,9 @@
       "translates": 1373,
       "translates heuristic": 1800,
       "uses_route": 1468,
-      "writes_column": 927
+      "writes_column": 931
     },
-    "digest": "5f1b1a0a",
+    "digest": "debf6ad9",
     "tools": {
       "calls": 1954,
       "problems": []

@@ -377,6 +377,7 @@ module Codegraph
         @types.alternatives(call[:receiver], ctx).filter_map do |other, confidence|
           next if other == type
 
+          @graph.add_edge(from, ensure_const_node(other[1]), :instantiates, file:, line: call[:line], confidence:) if other[0] == :singleton && call[:name] == "new"
           bound = bind(other, call[:name])
           next if bound.nil? || bound.equal?(method)
 

@@ -34,13 +34,16 @@ module Codegraph
         @factories = factories
         @ivar_types = build_ivar_types
         @depth = 0
+        @away = false
+        @gave_up = false
         @method_memo = {}
       end
 
       Ctx = Struct.new(:file, :scope, :owner, :singleton, :described, :lets, :controller, keyword_init: true)
 
       def resolve(expr, ctx)
-        return [nil, nil] if expr.nil? || @depth > MAX_DEPTH
+        return [nil, nil] if expr.nil?
+        return give_up if @depth > MAX_DEPTH
 
         @depth += 1
         begin
@@ -57,7 +60,8 @@ module Codegraph
         found =
           case expr
           in [:either, left, right]
-            alternatives(left, ctx, depth + 1) + alternatives(right, ctx, depth + 1)
+            # Branches sit side by side, so a long `case` isn't a deep one.
+            alternatives(left, ctx, depth) + alternatives(right, ctx, depth)
           in [:call, receiver, name] unless receiver == [:self] && ctx.lets&.call(name)
             alternatives(receiver, ctx, depth + 1).flat_map { |type, confidence| returned_alternatives(type, name, confidence, depth) }
           in [:ivar, name] unless ctx.controller
@@ -170,10 +174,12 @@ module Codegraph
           else [nil, nil]
           end
         in [:or | :either, left, right]
-          result = resolve(left, ctx)
-          result.first ? result : resolve(right, ctx)
+          result = evaluate(left, ctx)
+          result.first ? result : evaluate(right, ctx)
         in [:named, name]
           named(name, ctx)
+        in [:param, name, position]
+          passed_type(ctx.owner, position) || named(name, ctx)
         in [:factory, name, list]
           qname = @factories[name]
           return [nil, nil] unless qname
@@ -194,21 +200,53 @@ module Codegraph
           target = @program.lookup(method[:owner], method[:alias_of], singleton: method[:side] == :singleton)
           return target && !target.equal?(method) ? from_method(target, confidence) : nil
         end
-        if method[:delegate_to]
-          via_type, via_confidence = delegate_receiver(method)
-          result = via_type && return_type(via_type, method[:delegate_method], lower(confidence, via_confidence))
-          return result&.first ? result : nil
-        end
+        return delegated_type(method, confidence) if method[:delegate_to]
+        return attribute_type(method, confidence, receiver) if method[:generated_by] == :attr
         return unless method[:returns] && method[:file]
 
         late_bound = receiver && receiver != method[:owner] && self_dependent?(method[:returns])
         key = late_bound ? [method.object_id, receiver] : method.object_id
-        unless @method_memo.key?(key)
-          @method_memo[key] = [nil, nil]
-          @method_memo[key] = resolve(method[:returns], method_ctx(method, owner: late_bound ? receiver : method[:owner]))
-        end
-        result, result_confidence = @method_memo[key]
+        result, result_confidence = remember(key) { resolve(method[:returns], method_ctx(method, owner: late_bound ? receiver : method[:owner])) }
         result && [result, lower(confidence, result_confidence, :inferred)]
+      end
+
+      def give_up
+        @gave_up = true
+        [nil, nil]
+      end
+
+      # Unknown because the chain got too long isn't unknown for good: asked directly, there may be an answer.
+      def remember(key)
+        return @method_memo[key] if @method_memo.key?(key)
+
+        gave_up_before = @gave_up
+        @gave_up = false
+        @method_memo[key] = [nil, nil]
+        result = yield
+        @gave_up && result.first.nil? ? @method_memo.delete(key) : @method_memo[key] = result
+        @gave_up ||= gave_up_before
+        result
+      end
+
+      # A tree's `delegate :root, to: :parent` leads back to itself.
+      def delegated_type(method, confidence)
+        @delegating ||= Set.new.compare_by_identity
+        return unless @delegating.add?(method)
+
+        begin
+          via_type, via_confidence = delegate_receiver(method)
+          result = via_type && return_type(via_type, method[:delegate_method], lower(confidence, via_confidence))
+          result if result&.first
+        ensure
+          @delegating.delete(method)
+        end
+      end
+
+      # `attr_reader :order` returns whatever `@order` holds, set by the class itself or by the one it was called on.
+      def attribute_type(method, confidence, receiver)
+        owners = [receiver, method[:owner]].compact.uniq
+        types = owners.lazy.map { ivar_types(method_ctx(method, owner: it), "@#{method[:name]}").reject { |_, sure| sure == :heuristic } }.find(&:any?)
+        [types.first.first, lower(confidence, *types.map(&:last), :inferred)] if types && types.map(&:first).uniq.one?
       end
 
       def self_dependent?(expr)
@@ -241,7 +279,7 @@ module Codegraph
       def ivar_types(ctx, name)
         return [] unless @ivar_types.dig([ctx.owner, ctx.singleton], name)
 
-        (@ivar_memo ||= {})[[ctx.owner, ctx.singleton, ctx.described, name, @depth]] ||= assigned_types(ctx, name)
+        (@ivar_memo ||= {})[[ctx.owner, ctx.singleton, ctx.described, name, @depth, @away]] ||= assigned_types(ctx, name)
       end
 
       def assigned_types(ctx, name)
@@ -260,6 +298,60 @@ module Codegraph
         result, confidence = named(name, Ctx.new(file: "", scope: 0, owner: "Object"))
         model = result && (result[0] == :relation || @dsl.model?(result[1]))
         model ? [result, confidence] : [nil, nil]
+      end
+
+      # What callers hand the constructor, when every caller whose argument is known agrees.
+      def passed_type(owner, position)
+        key = [owner, position, (@depth if @away)]
+        @passed_memo ||= {}
+        return @passed_memo[key] if @passed_memo.key?(key)
+
+        @passed_memo[key] = nil
+        types = away_from_here { (constructor_calls[owner] || []).filter_map { |call, ctx| resolve(call[:passed][position], ctx).first } }.uniq
+        @passed_memo[key] = [types.first, :inferred] if types.one?
+      end
+
+      # An expression in another method isn't as deep as we are here. One that leads to yet another
+      # constructor is, or a value handed from class to class would be followed through the whole app.
+      def away_from_here
+        return yield if @away
+
+        depth = @depth
+        @depth = 0
+        @away = true
+        yield
+      ensure
+        if depth
+          @depth = depth
+          @away = false
+        end
+      end
+
+      # Calls that build an object, by the class whose `initialize` they reach: `Job.new(x)`, or `Job.call(x)` when `call` is `new(...)`.
+      def constructor_calls
+        @constructor_calls ||= @program.facts.each_with_object({}) do |(file, facts), found|
+          next if file.start_with?("spec/", "test/")
+
+          facts[:calls].each do |call|
+            next unless call[:passed]
+
+            qname, known = @program.resolve_const(call[:receiver][1][:path], file, call[:receiver][1][:scope])
+            next unless known && @program.class?(qname) && (call[:name] == "new" || forwards_to_new?(qname, call[:name]))
+
+            constructor = @program.lookup(qname, "initialize", singleton: false)
+            ctx = Ctx.new(file:, scope: call[:scope], owner: @program.owner_of(file, call[:scope]), singleton: call[:singleton])
+            (found[constructor[:owner]] ||= []) << [call, ctx] if constructor
+          end
+        end
+      end
+
+      def forwards_to_new?(qname, name)
+        method = @program.lookup(qname, name, singleton: true)
+        forwarders.include?([method[:file], method[:index]]) if method
+      end
+
+      def forwarders
+        @forwarders ||= @program.facts.flat_map { |file, facts| facts[:calls].filter_map { [file, it[:method]] if it[:forwards] && it[:name] == "new" } }.to_set
       end
 
       def named(name, ctx)
