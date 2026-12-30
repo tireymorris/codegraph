@@ -30,6 +30,7 @@ module Codegraph
       PATH_LITERAL = %r{\A[\w-]+(?:/[\w.-]+)+\z}
       VISIBILITY = %i[private public protected private_class_method public_class_method module_function].freeze
       SPEC_GROUPS = %i[describe context feature shared_examples shared_context shared_examples_for].freeze
+      SPEC_EXAMPLES = %i[it specify example scenario].freeze
       SPEC_LETS = %i[let let! subject subject!].freeze
       ROOT = 0
       CLASS_NAME = /\A(?:::)?[A-Z][A-Za-z0-9]*(?:::[A-Z][A-Za-z0-9]*)*\z/
@@ -160,7 +161,7 @@ module Codegraph
       def visit_def(node, ctx)
         module_function = @visibility[[ctx.scope, false]] == :module_function && !ctx.sclass
         singleton = [node.receiver.is_a?(Prism::SelfNode), ctx.sclass, module_function].any?
-        env = param_env(node.parameters, constructor: node.name == :initialize)
+        env = param_env(node.parameters, method: node.name.to_s)
         index = @facts[:methods].size
         @facts[:methods] << {
           scope: ctx.scope, name: node.name.to_s, singleton:, line: node.location.start_line,
@@ -186,6 +187,7 @@ module Codegraph
 
         return visit_runner(node, ctx) if node.receiver.nil? && node.name == :runner && string_like?(node.arguments&.arguments&.first)
 
+        record_flag_tags(node, ctx) if SPEC_EXAMPLES.include?(node.name) && node.receiver.nil? && spec_scope?(ctx)
         record_call(node, ctx)
         visit(node.receiver, ctx)
         visit(node.arguments, ctx)
@@ -329,7 +331,19 @@ module Codegraph
         described = const_ref(args.first, ctx) if args.first
         scope = add_scope(:spec_group, nil, ctx, node, described:)
         args.each { visit(it, ctx) }
-        visit(block_body(node), ctx.with(scope:, method_index: nil, singleton: false, env: {}))
+        inside = ctx.with(scope:, method_index: nil, singleton: false, env: {})
+        record_flag_tags(node, inside)
+        visit(block_body(node), inside)
+      end
+
+      # `it "opens", flipper: :late_hours` runs with the flag on.
+      def record_flag_tags(node, ctx)
+        tags = node.arguments&.arguments&.last
+        return unless tags.is_a?(Prism::KeywordHashNode)
+
+        value = tags.elements.grep(Prism::AssocNode).find { it.key.is_a?(Prism::SymbolNode) && it.key.unescaped == "flipper" }&.value
+        flags = value.is_a?(Prism::ArrayNode) ? value.elements : [value]
+        flags.grep(Prism::SymbolNode).each { record_string(:flag, it.unescaped.scrub, node, ctx) }
       end
 
       def visit_let(node, ctx)
@@ -461,12 +475,16 @@ module Codegraph
                                                                policy: policy_args(node, args, ctx), **passed_args(receiver, args, ctx), **named_in(node, args, ctx))
       end
 
-      # What a call on a class, or on `self`, hands over: it may end up in a constructor.
+      # What a call on a class, or on `self`, hands over, by position or keyword.
       def passed_args(receiver, args, ctx)
         return { forwards: true } if receiver == [:self] && args.first.is_a?(Prism::ForwardingArgumentsNode)
-        return {} unless receiver&.first == :const
+        return {} unless args.any? && (receiver == [:self] || receiver&.first == :const)
 
-        { passed: args.take_while { !it.is_a?(Prism::SplatNode) }.map { type_of(it, ctx) } }
+        positional = args.take_while { !it.is_a?(Prism::SplatNode) && !it.is_a?(Prism::KeywordHashNode) }
+        passed = positional.each_with_index.to_h { |arg, position| [position, type_of(arg, ctx)] }
+        keywords = args.last.is_a?(Prism::KeywordHashNode) ? args.last.elements : []
+        keywords.each { passed[it.key.unescaped] = type_of(it.value, ctx) if it.is_a?(Prism::AssocNode) && it.key.is_a?(Prism::SymbolNode) }
+        { passed: passed.compact }
       end
 
       def visit_runner(node, ctx)
@@ -779,7 +797,7 @@ module Codegraph
         when Prism::CaseNode then [*node.conditions, node.else_clause].map { type_of(it, ctx) }.reduce { |left, right| either(left, right) }
         when Prism::ReturnNode then type_of(node.arguments.arguments.first, ctx) if node.arguments&.arguments&.one?
         when Prism::InstanceVariableOrWriteNode, Prism::LocalVariableOrWriteNode, Prism::LocalVariableWriteNode,
-             Prism::InstanceVariableWriteNode
+             Prism::InstanceVariableWriteNode, Prism::ImplicitNode
           type_of(node.value, ctx)
         when Prism::BeginNode, Prism::WhenNode, Prism::ElseNode then type_of(node.statements, ctx)
         end
@@ -939,11 +957,12 @@ module Codegraph
         end
       end
 
-      def param_env(params, constructor: false)
+      def param_env(params, method: nil)
         env = param_names(params).index_with { |name| [:named, name] }
-        return env unless constructor && params
+        return env unless method && params
 
-        [*params.requireds, *params.optionals].each_with_index { |param, position| env[param.name.to_s] = [:param, param.name.to_s, position] if param.respond_to?(:name) }
+        [*params.requireds, *params.optionals].each_with_index { |param, position| env[param.name.to_s] = [:param, param.name.to_s, position, method] if param.respond_to?(:name) }
+        params.keywords.each { |param| env[param.name.to_s] = [:param, param.name.to_s, param.name.to_s, method] }
         env
       end
 

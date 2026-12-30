@@ -102,22 +102,34 @@ Register with Claude Code (from the target app's root): `claude mcp add codegrap
 
 The server loads `tmp/codegraph/graph.bin` (~2s) and rebuilds (~20s; per-file facts are cached by content) when a watched file changes.
 
+### Leaving files out
+
+Everything git tracks, or would track, is read, except minified files and dependency folders such as `node_modules` and `vendor`. To leave out more, list paths or globs in a `.codegraphignore` at the root, one per line:
+
+```
+# static copies
+public/tinymce
+script/oneoffs/20{22,23}/**
+```
+
+In a Rails app, files the app never loads (`script`, `db`, and anything else outside `app`, `lib`, `config`, `spec`, `test`, `exe` and `bin`) link to the code they use, but what they define or patch is kept to that file: a script's version of `Order#pay` is `rb:Order@script/fix.rb#pay`.
+
 ## Tools
 
-| tool                | answers                                                                                                                                                                                                                                                        |
-| ------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `search`            | find nodes by name/id fragment, optional `kind`                                                                                                                                                                                                                |
-| `describe`          | locations, props, ancestors (MRO), edge counts                                                                                                                                                                                                                 |
-| `references`        | who uses X (callers, routes, renders, importers…) with confidence; works on whole files and Vuex modules; `include_name_only` adds untyped same-name call sites                                                                                                |
-| `outgoing`          | what X uses                                                                                                                                                                                                                                                    |
-| `hierarchy`         | ancestors / descendants / includers of a class, overrides of a method, what contains anything else and what it contains                                                                                                                                        |
-| `members`           | methods incl. Rails-generated ones (associations, columns, scopes, enums, delegates), table columns, Vuex entries, definitions in a file; `inherited`                                                                                                          |
-| `traverse`          | BFS along chosen edge types, in or out                                                                                                                                                                                                                         |
-| `path`              | shortest path between two nodes                                                                                                                                                                                                                                |
-| `impact`            | transitive dependents grouped by kind (specs, routes, views, components…)                                                                                                                                                                                      |
-| `unused`            | dead-code candidates of any kind (methods, components, columns, tables, files, i18n keys…), unreferenced vs name-matched only vs spec-only vs callable by an outside parent class; `kind: "route"` lists routes to missing actions and routes nothing links to |
-| `outline`           | definitions in a file                                                                                                                                                                                                                                          |
-| `stats` / `reindex` |                                                                                                                                                                                                                                                                |
+| tool                | answers                                                                                                                                                                                                                                                                       |
+| ------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `search`            | find nodes by name/id fragment, optional `kind`                                                                                                                                                                                                                               |
+| `describe`          | locations, props, ancestors (MRO), edge counts                                                                                                                                                                                                                                |
+| `references`        | who uses X (callers, routes, renders, importers…) with confidence; works on whole files and Vuex modules; `include_name_only` adds untyped same-name call sites                                                                                                               |
+| `outgoing`          | what X uses                                                                                                                                                                                                                                                                   |
+| `hierarchy`         | ancestors / descendants / includers of a class, overrides of a method, what contains anything else and what it contains                                                                                                                                                       |
+| `members`           | methods incl. Rails-generated ones (associations, columns, scopes, enums, delegates), table columns, Vuex entries, definitions in a file; `inherited`                                                                                                                         |
+| `traverse`          | BFS along chosen edge types, in or out                                                                                                                                                                                                                                        |
+| `path`              | shortest path between two nodes                                                                                                                                                                                                                                               |
+| `impact`            | transitive dependents grouped by kind (specs, routes, views, components…)                                                                                                                                                                                                     |
+| `unused`            | dead-code candidates of any kind (methods, components, columns, tables, files, i18n keys…), unreferenced vs name-matched only vs spec-only vs script-only vs callable by an outside parent class; `kind: "route"` lists routes to missing actions and routes nothing links to |
+| `outline`           | definitions in a file                                                                                                                                                                                                                                                         |
+| `stats` / `reindex` |                                                                                                                                                                                                                                                                               |
 
 Call confidence: `exact` (self, constants, `new`), `inferred` (flow, return types, associations, factories, lets), `heuristic` (Rails naming — a `proposal` param/ivar/method is a `Proposal` — or a method name defined exactly once in the repo).
 

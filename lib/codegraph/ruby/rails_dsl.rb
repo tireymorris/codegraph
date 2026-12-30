@@ -44,6 +44,15 @@ module Codegraph
 
       def names_in(items, file) = loop_items(items, file) - Array(items[:except])
 
+      # What `prize` is when every association of that name leads to the same class.
+      def association_target_named(name)
+        @targets_by_name ||= @program.methods.each_value.flat_map { (it[:instance] || {}).values }
+          .select { it[:generated_by] == :association && it[:target_class] && !@program.standalone?(it[:file]) && it[:name] !~ /=\z|_ids\z|\A(build|create|reload|reset)_/ }
+          .group_by { it[:name] }.transform_values { |found| found.map { it[:rtype] }.uniq }
+        types = @targets_by_name[name]
+        types.first if types&.one?
+      end
+
       private
       def load_inflections
         path = File.join(Dir.pwd, "config/initializers/inflections.rb")

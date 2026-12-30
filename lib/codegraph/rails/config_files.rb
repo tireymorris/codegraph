@@ -29,7 +29,7 @@ module Codegraph
       end
 
       def class_names
-        Dir.glob(YAML_GLOB, base: @root).grep_v(%r{\Aconfig/locales/}).sort.flat_map do |file|
+        Source::Project.new(@root).glob(YAML_GLOB).grep_v(%r{\Aconfig/locales/}).sort.flat_map do |file|
           scalar_pairs(Psych.parse(File.read(File.join(@root, file)))).filter_map do |key, value|
             [file, value.value, value.start_line + 1] if CLASS_KEYS.include?(key.value)
           end

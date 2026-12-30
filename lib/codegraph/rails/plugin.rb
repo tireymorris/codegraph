@@ -3,6 +3,7 @@
 require "active_support/core_ext/enumerable"
 require "active_support/core_ext/object/blank"
 require_relative "../fact_cache"
+require_relative "../source/project"
 require_relative "../ruby/extractor"
 require_relative "../ruby/linker"
 require_relative "schema"
@@ -15,20 +16,23 @@ require_relative "conventions"
 module Codegraph
   module Rails
     class Plugin
-      RUBY_GLOB = "{app,lib,config,spec,test,exe,bin}/**/*.{rb,rake,jbuilder}"
-      IGNORED = %r{(\A|/)(vendor|node_modules|tmp|coverage|\.\w[^/]*)/}
-      WATCH_GLOBS = ["app/views/**/*.{erb,builder,js,html}", "db/schema.rb", Locales::GLOB, ConfigFiles::YAML_GLOB].freeze
+      SCHEMA = "db/schema.rb"
+      RUBY_EXTENSIONS = %w[rb rake jbuilder].freeze
+      WATCH_GLOBS = ["app/views/**/*.{erb,builder,js,html}", SCHEMA, Locales::GLOB, ConfigFiles::YAML_GLOB].freeze
 
       def initialize(root:, cache_dir:)
         @root = root
         @cache = FactCache.new(File.join(cache_dir, "ruby_facts.bin"))
       end
 
-      def watched_files = [*ruby_files, *WATCH_GLOBS.flat_map { Dir[it] }, *executables]
+      def watched_files
+        @project = Source::Project.new(@root)
+        [*ruby_files, *WATCH_GLOBS.flat_map { project.glob(it) }, *executables]
+      end
 
       def index(graph)
         facts = self.facts
-        return if facts.empty?
+        return if facts.empty? && !File.exist?(SCHEMA)
 
         views = Views.new(root: @root)
         Ruby::Linker.new(facts, graph:, schema: Schema.new(root: @root), routes: Routes.new(root: @root).routes, views:).link
@@ -40,9 +44,11 @@ module Codegraph
       end
 
       private
-      def ruby_files = File.exist?("config/application.rb") ? Dir[RUBY_GLOB] : Dir["**/*.{rb,rake,jbuilder}"].grep_v(IGNORED)
+      def project = @project ||= Source::Project.new(@root)
 
-      def executables = Dir["{exe,bin}/*"].select { File.file?(it) && File.extname(it).empty? && File.open(it, &:gets).to_s.match?(/\A#!.*ruby/) }
+      def ruby_files = project.with_extension(*RUBY_EXTENSIONS) - [SCHEMA]
+
+      def executables = project.glob("{exe,bin}/*").select { File.file?(it) && File.extname(it).empty? && File.open(it, &:gets).to_s.match?(/\A#!.*ruby/) }
 
       def facts
         views = Views.new(root: @root)

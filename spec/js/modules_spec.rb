@@ -54,7 +54,7 @@ RSpec.describe Codegraph::JS::Modules do
     context "when the project is a Rails app" do
       let(:files) { super().merge("config/application.rb" => "export {};") }
 
-      it { is_expected.to eq ["app/javascript/b.js"] }
+      it { is_expected.to eq ["app/javascript/b.js", "tools/a.ts"] }
     end
   end
 end

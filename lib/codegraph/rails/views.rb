@@ -16,9 +16,9 @@ module Codegraph
         @root = root
       end
 
-      def files = Dir.chdir(@root) { Dir["app/views/**/*.erb"] }
+      def files = Source::Project.new(@root).glob("app/views/**/*.erb")
 
-      def template_files = Dir.chdir(@root) { Dir["app/views/**/*.{erb,jbuilder,builder,js,html}"] }
+      def template_files = Source::Project.new(@root).glob("app/views/**/*.{erb,jbuilder,builder,js,html}")
 
       def to_ruby(source) = ActionView::Template::Handlers::ERB::Erubi.new(source, trim: true).src
 

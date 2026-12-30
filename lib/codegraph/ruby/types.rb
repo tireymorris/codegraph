@@ -178,8 +178,12 @@ module Codegraph
           result.first ? result : evaluate(right, ctx)
         in [:named, name]
           named(name, ctx)
-        in [:param, name, position]
-          passed_type(ctx.owner, position) || named(name, ctx)
+        in [:param, name, position, method]
+          passed, sure = passed_type([ctx.owner, ctx.singleton && method != "initialize", method], position)
+          return [passed, :inferred] if passed && (sure == :inferred || method == "initialize")
+
+          own = named(name, ctx)
+          own.first ? own : [passed, sure]
         in [:factory, name, list]
           qname = @factories[name]
           return [nil, nil] unless qname
@@ -295,20 +299,22 @@ module Codegraph
         name = name.delete_prefix("current_")
         return [nil, nil] if NAME_STOPLIST.include?(name) || !name.match?(/\A[a-z][a-z0-9_]*\z/)
 
-        result, confidence = named(name, Ctx.new(file: "", scope: 0, owner: "Object"))
+        result, confidence = named(name, Ctx.new(file: "", scope: 0, owner: "Object"), on_receiver: true)
         model = result && (result[0] == :relation || @dsl.model?(result[1]))
         model ? [result, confidence] : [nil, nil]
       end
 
-      # What callers hand the constructor, when every caller whose argument is known agrees.
-      def passed_type(owner, position)
-        key = [owner, position, (@depth if @away)]
+      # What callers hand the method, when every caller whose argument is known agrees; guesses count when nothing is known.
+      def passed_type(method, position)
+        key = [method, position, (@depth if @away)]
         @passed_memo ||= {}
         return @passed_memo[key] if @passed_memo.key?(key)
 
         @passed_memo[key] = nil
-        types = away_from_here { (constructor_calls[owner] || []).filter_map { |call, ctx| resolve(call[:passed][position], ctx).first } }.uniq
-        @passed_memo[key] = [types.first, :inferred] if types.one?
+        found = away_from_here { (calls_handing_over[method] || []).map { |call, ctx| resolve(call[:passed][position], ctx) } }.select(&:first)
+        guesses, known = found.partition { |_, confidence| confidence == :heuristic }
+        types = (known.any? ? known : guesses).map(&:first).uniq
+        @passed_memo[key] = [types.first, known.any? ? :inferred : :heuristic] if types.one?
       end
 
       # An expression in another method isn't as deep as we are here. One that leads to yet another
@@ -327,22 +333,29 @@ module Codegraph
         end
       end
 
-      # Calls that build an object, by the class whose `initialize` they reach: `Job.new(x)`, or `Job.call(x)` when `call` is `new(...)`.
-      def constructor_calls
-        @constructor_calls ||= @program.facts.each_with_object({}) do |(file, facts), found|
-          next if file.start_with?("spec/", "test/")
+      # Calls by the method that gets their arguments; for `Job.new(x)`, or `Job.call(x)` when `call` is `new(...)`, that's `initialize`.
+      def calls_handing_over
+        @calls_handing_over ||= @program.facts.each_with_object({}) do |(file, facts), found|
+          next if file.start_with?("spec/", "test/") || @program.standalone?(file)
 
           facts[:calls].each do |call|
-            next unless call[:passed]
+            next if call[:passed].blank?
 
-            qname, known = @program.resolve_const(call[:receiver][1][:path], file, call[:receiver][1][:scope])
-            next unless known && @program.class?(qname) && (call[:name] == "new" || forwards_to_new?(qname, call[:name]))
-
-            constructor = @program.lookup(qname, "initialize", singleton: false)
             ctx = Ctx.new(file:, scope: call[:scope], owner: @program.owner_of(file, call[:scope]), singleton: call[:singleton])
-            (found[constructor[:owner]] ||= []) << [call, ctx] if constructor
+            method = receiving_method(call, ctx)
+            (found[[method[:owner], method[:side] == :singleton, method[:name]]] ||= []) << [call, ctx] if method && !method[:generated_by]
           end
         end
+      end
+
+      def receiving_method(call, ctx)
+        return @program.lookup(ctx.owner, call[:name], singleton: ctx.singleton) if call[:receiver] == [:self]
+
+        qname, known = @program.resolve_const(call[:receiver][1][:path], ctx.file, call[:receiver][1][:scope])
+        return unless known && @program.decls.key?(qname)
+        return @program.lookup(qname, "initialize", singleton: false) if @program.class?(qname) && (call[:name] == "new" || forwards_to_new?(qname, call[:name]))
+
+        @program.lookup(qname, call[:name], singleton: true)
       end
 
       def forwards_to_new?(qname, name)
@@ -354,14 +367,18 @@ module Codegraph
         @forwarders ||= @program.facts.flat_map { |file, facts| facts[:calls].filter_map { [file, it[:method]] if it[:forwards] && it[:name] == "new" } }.to_set
       end
 
-      def named(name, ctx)
-        (@named_memo ||= {})[[name, ctx.file, ctx.scope]] ||= named_uncached(name, ctx)
+      # On a known receiver, another class's association of that name says nothing.
+      def named(name, ctx, on_receiver: false)
+        (@named_memo ||= {})[[name, ctx.file, ctx.scope, on_receiver]] ||= named_uncached(name, ctx, on_receiver)
       end
 
-      def named_uncached(name, ctx)
+      def named_uncached(name, ctx, on_receiver)
         singular = name.singularize
         qname, known = @program.resolve_const(singular.camelize, ctx.file, ctx.scope)
-        return [nil, nil] unless known && @program.class?(qname)
+        unless known && @program.class?(qname) && (@program.standalone?(ctx.file) || !@program.standalone_only?(qname))
+          target = @dsl.association_target_named(name) unless on_receiver || NAME_STOPLIST.include?(name)
+          return target ? [target, :heuristic] : [nil, nil]
+        end
 
         if singular == name
           [[:instance, qname], :heuristic]

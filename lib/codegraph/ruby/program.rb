@@ -11,6 +11,8 @@ module Codegraph
       Scope = Struct.new(:file, :id, :kind, :qname, :parent, :fact, keyword_init: true)
       Decl = Struct.new(:qname, :kind, :scopes, :superclass, :mixins, :consts, keyword_init: true)
 
+      LOADED = %r{(\A|/)(app|lib|config|spec|test|exe|bin)/}
+
       # Rails defines these in a module below the ones the model includes, so an included method wins.
       ATTRIBUTE_MODULES = %i[column association].freeze
 
@@ -18,6 +20,7 @@ module Codegraph
 
       def initialize(facts_by_file)
         @facts = facts_by_file
+        @facts = facts_by_file.partition { |file, _| !standalone?(file) }.flatten(1).to_h
         @scopes = {}
         @decls = {}
         @consts = {}
@@ -71,6 +74,7 @@ module Codegraph
 
       def ancestors(qname)
         return @ancestor_memo[qname] if @ancestor_memo.key?(qname)
+        return @ancestor_memo[qname] = [qname, *ancestors(qname[/\A[^@]+/])] if qname.include?("@")
 
         @ancestor_memo[qname] = [qname]
         decl = @decls[qname]
@@ -85,6 +89,8 @@ module Codegraph
 
       # Singleton-side lookup chain as [qname, side] pairs; side is :singleton or :instance (extended modules).
       def singleton_ancestors(qname)
+        return @singleton_memo[qname] ||= [[qname, :singleton], *singleton_ancestors(qname[/\A[^@]+/])] if qname.include?("@")
+
         @singleton_memo[qname] ||= begin
           chain = []
           ancestors(qname).each do |ancestor|
@@ -134,8 +140,17 @@ module Codegraph
       def owner_of(file, scope_id)
         scope = scope(file, scope_id)
         scope = scope(file, scope.parent) while scope && %i[class module root].exclude?(scope.kind)
-        scope&.qname.to_s.empty? ? "Object" : scope.qname
+        qname = scope&.qname.to_s.empty? ? "Object" : scope.qname
+        standalone?(file) && (qname == "Object" || !standalone_only?(qname)) ? "#{qname}@#{file}" : qname
       end
+
+      # Scripts and migrations: a Rails app doesn't load them, so what they define or patch is theirs alone.
+      def standalone?(file)
+        @rails = @facts.key?("config/application.rb") if @rails.nil?
+        @rails && file.present? && !file.start_with?("(") && (file.match?(%r{\A(script|scripts|db)/}) || !file.match?(LOADED))
+      end
+
+      def standalone_only?(qname) = @decls[qname].present? && @decls[qname].scopes.all? { standalone?(it.file) }
 
       private
       # Zeitwerk makes a module for every directory below an autoload root, declared in a file or not.

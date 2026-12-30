@@ -149,6 +149,66 @@ RSpec.describe Codegraph::Ruby::Types do
     end
   end
 
+  context "when a service takes its record by keyword" do
+    let(:graph) do
+      build_graph(
+        "app/models/item.rb" => "class Item\n  def price = 1\nend\n",
+        "app/models/gift.rb" => "class Gift\n  def price = 1\nend\n",
+        "app/services/service.rb" => "class Service\n  def self.call(...) = new(...).call\nend\n",
+        "app/services/page.rb" => "class Page < Service\n  def initialize(thing:, note: nil) = @thing = thing\n  def show = @thing.price\nend\n",
+        "app/services/caller.rb" => "class Caller\n  def run\n    thing = Item.new\n    Page.call(thing:, note: 1)\n  end\nend\n"
+      )
+    end
+
+    it { is_expected.to eq [["rb:Item#price", :inferred]] }
+  end
+
+  context "when a private method is handed its record" do
+    let(:graph) do
+      build_graph(
+        "app/models/item.rb" => "class Item\n  def price = 1\nend\n",
+        "app/models/gift.rb" => "class Gift\n  def price = 1\nend\n",
+        "app/services/page.rb" => "class Page\n  def run = show(Item.new, extra: 1)\n  private\n  def show(thing, extra:) = thing.price\nend\n"
+      )
+    end
+
+    it { is_expected.to eq [["rb:Item#price", :inferred]] }
+  end
+
+  context "when a caller's guess disagrees with the parameter's own name" do
+    let(:graph) do
+      build_graph(
+        "app/models/item.rb" => "class Item\n  def price = 1\nend\n",
+        "app/models/gift.rb" => "class Gift\n  def price = 1\nend\n",
+        "app/services/page.rb" => "class Page\n  def run(gift) = show(gift)\n  private\n  def show(item) = item.price\nend\n"
+      )
+    end
+
+    it { is_expected.to eq [["rb:Item#price", :heuristic]] }
+  end
+
+  context "when a name is only ever an association to one class" do
+    let(:graph) do
+      build_graph(
+        "config/application.rb" => "",
+        "app/models/item.rb" => "class Item < ActiveRecord::Base\n  def price = 1\nend\n",
+        "app/models/gift.rb" => "class Gift < ActiveRecord::Base\n  def price = 1\nend\n",
+        "app/models/order.rb" => "class Order < ActiveRecord::Base\n  belongs_to :prize, class_name: 'Item'\nend\n",
+        "app/models/page.rb" => "class Page\n  def show(prize) = #{expression}\nend\n"
+      )
+    end
+
+    let(:expression) { "prize.price" }
+
+    it { is_expected.to eq [["rb:Item#price", :heuristic]] }
+
+    context "with that name called on another class" do
+      let(:expression) { "Gift.new.prize.price" }
+
+      it { is_expected.to be_empty }
+    end
+  end
+
   context "when callers hand a constructor different types" do
     let(:graph) do
       build_graph(

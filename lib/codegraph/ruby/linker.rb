@@ -102,7 +102,7 @@ module Codegraph
                     params: method[:params], generated_by: method[:generated_by], column: method[:column],
                     returns: describe_type(method), module_function: method[:module_function]
               )
-              @graph.add_edge("rb:#{owner}", id, :contains) unless owner == "Object"
+              @graph.add_edge("rb:#{owner[/\A[^@]+/]}", id, :contains) unless owner.start_with?("Object@") || owner == "Object"
               emit_method_relations(owner, side, method, id)
             end
           end
@@ -816,6 +816,8 @@ module Codegraph
         @unique_methods ||= begin
           defined = {}
           @program.methods.each do |owner, sides|
+            next if owner.include?("@") || @program.standalone_only?(owner)
+
             sides.each do |side, methods|
               methods.each_value { |m| (defined[m[:name]] ||= []) << @program.method_id(owner, side, m[:name]) }
             end

@@ -58,6 +58,14 @@ RSpec.describe "What Rails finds by name" do
     it "links the code to the flag" do
       expect(targets("rb:Shop#open?", :uses_flag)).to eq ["flag:late_hours"]
     end
+
+    context "when a spec turns them on with a tag" do
+      let(:sources) { { "spec/shop_spec.rb" => "RSpec.describe Shop, flipper: :late_hours do\n  it(\"opens\", flipper: [:sundays, :holidays]) { expect(1).to eq 1 }\n  context(\"off\", flipper: []) { it(\"shuts\") { tag(flipper: :unrelated) } }\nend\n" } }
+
+      it "links the spec to each flag" do
+        expect(targets("spec:spec/shop_spec.rb", :uses_flag)).to eq %w[flag:late_hours flag:sundays flag:holidays]
+      end
+    end
   end
 
   describe "jobs and mailers" do

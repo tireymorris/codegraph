@@ -21,14 +21,11 @@ module Codegraph
         @resolved = {}
       end
 
-      # Rails keeps scripts in known folders, next to generated and vendored ones; anywhere else every script counts.
       def files
-        @files ||= if rails?
-                     RAILS_ROOTS.flat_map { |dir| Dir.glob("#{dir}/**/*.{#{EXTENSIONS.join(',')}}", base: @project.root) }.grep_v(BUILT).sort
-                   else
-                     @project.with_extension(*EXTENSIONS).grep_v(BUILT).reject { minified?(it) }
-                   end
+        @files ||= @project.with_extension(*EXTENSIONS).grep_v(BUILT).reject { !own_code?(it) && minified?(it) }
       end
+
+      def own_code?(file) = rails? && file.start_with?(*RAILS_ROOTS.map { "#{it}/" })
 
       def rails? = @project.file?("config/application.rb")
 

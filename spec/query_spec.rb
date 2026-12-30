@@ -31,6 +31,22 @@ RSpec.describe Codegraph::Query do
     expect(result).not_to include("app/caller.rb:4")
   end
 
+  it "says which unresolved calls could be to the project's own code" do
+    graph.unresolved = { "run" => [["rb:Caller#go", "app/caller.rb", 5, nil, nil], ["rb:Caller#go", "app/caller.rb", 6, "Stripe::Charge", :exact]], "map" => [["rb:Caller#go", "app/caller.rb", 7, nil, nil]] }
+
+    expect(query.stats).to include("unresolved call sites: 3", "1 call a name the project doesn't define, 1 are on a known class that doesn't define it, 1 share a name")
+  end
+
+  it "keeps code that only a script uses apart, and doesn't list the script's own" do
+    graph.add_node("rb:Object@script/fix.rb#fix", kind: :method, name: "fix", lang: :ruby, file: "script/fix.rb", line: 1, owner: "Object@script/fix.rb")
+    graph.add_edge("rb:Object@script/fix.rb#fix", "rb:Base#other", :calls, file: "script/fix.rb", line: 2)
+
+    result = query.unused(kind: "method")
+
+    expect(result).to match(/script-only:\n  rb:Base#other/)
+    expect(result).not_to include("script/fix.rb")
+  end
+
   it "reports routes to controller actions that have neither a method nor a template" do
     graph.add_node("rb:OrdersController", kind: :class, name: "OrdersController", lang: :ruby, file: "app/controllers/orders_controller.rb", line: 1)
     graph.add_node("rb:OrdersController#show", kind: :method, name: "show", lang: :ruby, file: "app/controllers/orders_controller.rb", line: 2)

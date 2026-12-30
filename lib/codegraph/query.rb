@@ -269,11 +269,12 @@ module Codegraph
       dynamic, dead = dead.partition { dynamically_sent?(it) }
       vouched = tested.index_with { |node| all_name_only_sites(node).reject { test_file?(it[1]) } }.reject { |_, found| found.empty? }
       tested -= vouched.keys
+      scripted = candidates.select { |node| usages[node].any? { script_file?(it[:file]) } && usages[node].all? { script_file?(it[:file]) || test_file?(it[:file]) } && !dynamically_sent?(node) }
       dead += vouched.keys
       sites = dead.index_with { |node| vouched[node] || all_name_only_sites(node) }
       definite, name_matched = dead.partition { sites[it].empty? }
       inherited, definite = definite.partition { outside_parent?(it) }
-      out = ["#{definite.size} with no references at all; #{name_matched.size} more referenced only by name-matching calls on unknown receivers#{"; #{dynamic.size} more on classes that receive send/public_send with a computed name" if dynamic.any?}#{"; #{tested.size} more used only by specs" if tested.any?}#{"; #{inherited.size} more on classes whose parent is outside this code, which may call them" if inherited.any?}"]
+      out = ["#{definite.size} with no references at all; #{name_matched.size} more referenced only by name-matching calls on unknown receivers#{"; #{dynamic.size} more on classes that receive send/public_send with a computed name" if dynamic.any?}#{"; #{tested.size} more used only by specs" if tested.any?}#{"; #{scripted.size} more used only by scripts and migrations" if scripted.any?}#{"; #{inherited.size} more on classes whose parent is outside this code, which may call them" if inherited.any?}"]
       out.concat(limited(definite.sort_by { it[:id] }.map { "  #{it[:id]}#{location(it)}" }, limit))
       unless name_matched.empty?
         out << "name-only:"
@@ -282,6 +283,10 @@ module Codegraph
       if tested.any?
         out << "spec-only:"
         out.concat(limited(tested.sort_by { it[:id] }.map { "  #{it[:id]}#{location(it)}" }, limit))
+      end
+      if scripted.any?
+        out << "script-only:"
+        out.concat(limited(scripted.sort_by { it[:id] }.map { "  #{it[:id]}#{location(it)}" }, limit))
       end
       if dynamic.any?
         out << "dynamic send:"
@@ -311,6 +316,7 @@ module Codegraph
     def stats
       stats = @graph.stats
       ["nodes: #{stats[:nodes]}, edges: #{stats[:edges]}, unresolved call sites: #{@graph.unresolved.values.sum(&:size)}",
+       *unresolved_kinds,
        "node kinds: #{stats[:node_kinds].map { |key, value| "#{key}=#{value}" }.join(' ')}",
        "edge types: #{stats[:edge_types].map { |key, value| "#{key}=#{value}" }.join(' ')}",
        "call confidence: #{@graph.edges.select { it[:type] == :calls }.group_by { it[:props][:confidence] }.map { |key, list| "#{key}=#{list.size}" }.join(' ')}"].join("\n")
@@ -341,6 +347,25 @@ module Codegraph
     end
 
     private
+    # Most unresolved calls go to a framework; only the last kind can hide a use of the project's own code.
+    def unresolved_kinds
+      kinds = @graph.unresolved.flat_map do |key, sites|
+        language, name = key.include?(":") ? key.split(":", 2) : ["rb", key]
+        ours = @graph.nodes_named(name).any? { %i[method function].include?(it[:kind]) && it[:name] == name && it[:id].start_with?("#{language}:") && !it[:id].include?("@") }
+        sites.map { |site| unresolved_kind(ours, site[3]) }
+      end.tally
+      return [] if kinds.empty?
+
+      ["of those: #{kinds.fetch(:not_ours, 0)} call a name the project doesn't define, #{kinds.fetch(:other_class, 0)} are on a known class that doesn't define it, " \
+        "#{kinds.fetch(:unknown, 0)} share a name with the project's code on an unknown receiver"]
+    end
+
+    def unresolved_kind(ours, receiver)
+      return :not_ours unless ours
+
+      receiver ? :other_class : :unknown
+    end
+
     def known_kinds(kind)
       kinds = Array(kind).map(&:to_sym)
       check_known("kind", kinds, NODE_KINDS)
@@ -606,11 +631,14 @@ module Codegraph
       @conventions[node[:lang]].outside_parent?(node)
     end
 
+    # Run by hand or once, so being used there doesn't keep code alive.
+    def script_file?(file) = file.to_s.match?(%r{\A(scripts?|db)/})
+
     def entry_point?(node)
       return true if @conventions[node[:lang]]&.entry_point?(node)
       return false if (USE_ONLY_KINDS + %i[i18n_key column]).include?(node[:kind])
       return @graph.out_edges(node[:id]).any? || (held = definitions(node)).empty? || held.any? { entry_point?(it) } if node[:kind] == :file
-      return true if %i[factory table].exclude?(node[:kind]) && node[:locations].all? { it[:file].to_s.start_with?("spec/", "test/", "db/", "config/", "bin/", "(") }
+      return true if %i[factory table].exclude?(node[:kind]) && node[:locations].all? { it[:file].to_s.start_with?("spec/", "test/", "config/", "bin/", "dev/", "(") || script_file?(it[:file]) }
 
       @graph.out_edges(node[:id], type: :overrides).any?
     end

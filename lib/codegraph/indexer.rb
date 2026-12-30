@@ -45,7 +45,7 @@ module Codegraph
 
     def fingerprint
       Dir.chdir(@root) do
-        stats = plugins.flat_map(&:watched_files).sort.map { |path| [path, File.mtime(path).to_f, File.size(path)] }
+        stats = [*plugins.flat_map(&:watched_files), *Dir[Source::Project::IGNORE_FILE]].sort.map { |path| [path, File.mtime(path).to_f, File.size(path)] }
         Digest::SHA256.hexdigest(Marshal.dump([FactCache::VERSION, stats]))
       end
     end
